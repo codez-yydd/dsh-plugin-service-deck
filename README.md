@@ -6,6 +6,7 @@ DeepSeek Harness（DSH）的本地服务工作台。它在当前会话的**原�
 - 插件显示名：**服务** / **Services**
 - GitHub 仓库名：`dsh-plugin-service-deck`
 - 运行版本验证：DSH `0.3.0-rc.3`、Node `20.19.5`
+- 当前版本：`0.1.1`
 
 ## 功能
 
@@ -18,6 +19,14 @@ DeepSeek Harness（DSH）的本地服务工作台。它在当前会话的**原�
 - 不同工作区按工作区 ID 隔离；浏览器不能指定目录、命令、参数、环境变量或工作区 ID。
 - 运行中删改 `package.json` 或切换分支导致服务从扫描结果消失时，仍保留它的停止/日志入口并标记“已移除”；此时不能再次运行或重启。
 - 静态扫描不执行任何项目脚本；只有点击“运行”后才启动。
+
+### 0.1.1 扫描修正
+
+- Spring Boot 只按类级启动证据发现：`@SpringBootApplication` 配合 `main`，或 `main` 中调用 `SpringApplication.run` / `SpringApplication.from` / `SpringApplicationBuilder` / `new SpringApplication(...)`。父 POM、插件或依赖本身不再足以把模块里的每个 `main` 当成 Boot 应用。
+- 真正的普通 Java 单项目入口仍然保留；Boot 模块中没有启动证据的工具 `main` 不会降级成普通 Java。库模块里的杂项 `main` 会过滤。
+- 类名标题改为启动类简名（例如 `Application`），相对路径继续显示模块或工程位置。
+- Node 每个 package 只列一个默认应用入口，优先 `dev`，其次 `start`、`serve` 等。工作区聚合转发脚本、组件库导出构建脚本、Storybook 库脚本和测试/构建脚本不列；真实的 Vue/Vite 应用、单项目、Electron 应用以及独立的配套前端包保留各自入口。
+- 过滤明确的非应用路径与辅助项目，如 `tests`、`docs/benchmarks`、`examples`、`mock`、`playground`、显式 `IsTestProject` 和更新辅助项目；不会因为 `src/main/java` 下存在 `example` / `demo` 包或 `DemoApplication` 类名而误删真实启动类。
 
 ## 安装与启用
 
@@ -36,7 +45,7 @@ DeepSeek Harness（DSH）的本地服务工作台。它在当前会话的**原�
 
 ```sh
 npm pack
-dsh plugin add ./dsh-plugin-service-deck-0.1.0.tgz
+dsh plugin add ./dsh-plugin-service-deck-0.1.1.tgz
 ```
 
 后一条命令来自 DSH 内置插件文档。本次开发**没有实际执行安装**，没有改动用户的 DSH profile 或插件配置，也没有把本插件安装到本机 DSH；安装后需要在 DSH 的插件界面确认/启用，并在新会话中查看效果。
@@ -90,12 +99,14 @@ window.__ModuleLoader__.load({
 
 扫描器只读工作区文件，跳过隐藏目录、依赖目录、构建产物目录、常见缓存目录以及所有符号链接。默认限制为 6000 个目录、30000 个文件、深度 12；达到限制会在界面提示结果可能不完整。扫描失败不会回退到全局目录或默认目录。
 
+项目入口过滤以**项目/工程目录**为单位：排除 `tests`、`docs`、`benchmarks`、`examples`、`mock`、`playground`、`fixtures`、`generated` 等明确非应用目录，以及名称属于更新辅助工具的项目（例如 `UpdateHelper` 这类 `update` + `helper`/`tool` 组合）。不会根据 Java 包名或类名中的 `example` / `demo` / `sample` 等词过滤；`src/main/java/com/example/demo/DemoApplication.java` 只要具备启动证据就会显示。所有 Java 服务标题使用启动类简名，`relativePath` 保留模块/源码根位置，便于在左侧区分同名的多个应用。
+
 | 类型 | 说明 |
 | --- | --- |
-| **Maven / Spring Boot** | 读取 `pom.xml` 的父子关系、modules、plugins、dependencies；查找父级 `mvnw` 或 PATH 中的 `mvn`。打包为 `pom` 的聚合模块与没有 `main` 方法的库模块不运行。Spring Boot 使用 `spring-boot:run -Dspring-boot.run.main-class=<FQCN>`；同一模块的多个 `main` 类分别列出。 |
-| **Gradle / Spring Boot** | 读取 `build.gradle(.kts)`、`settings.gradle(.kts)` 与父级 `gradlew`；只列 Spring Boot 或 `application` 项目的 Java `main` 类。多主类通过临时 Gradle init script 设置 `dsh.serviceDeck.mainClass` 后运行 `bootRun` / `run`。 |
-| **普通 Java** | 对未归 Maven/Gradle 管理的 Java 源码，按源码根目录分组，`javac` 编译到临时目录，再运行所选主类。需要 `java` 与 `javac`。 |
-| **Node.js / Vue / Vite 等** | 按 `packageManager` 字段或最近的锁文件选择 npm / pnpm / yarn / bun。列出 `dev`、`start`、`serve`、`preview`、`watch`、`storybook`、`web`、`server`、`app` 及带后缀的脚本；`build`、`test`、`lint`、`typecheck` 等脚本不列。命令是 `<package-manager> run <script>`。 |
+| **Maven / Spring Boot** | 读取 `pom.xml` 的父子关系、modules、plugins、dependencies；查找父级 `mvnw` 或 PATH 中的 `mvn`。打包为 `pom` 的聚合模块与没有 `main` 方法的库模块不运行。只把具有类级启动证据的 `main` 列为 Boot 入口（注解在类上且配合 `main`，或 `main` 内调用 `SpringApplication.run` / `from` / `SpringApplicationBuilder` 等）；真实启动类可以多个，注释与字符串中的伪证据不算。父 POM、插件、依赖只用于识别模块上下文，不会把普通工具 `main` 变成 Boot 服务，也不会把它们降级为普通 Java。命令是 `spring-boot:run -Dspring-boot.run.main-class=<FQCN>`。 |
+| **Gradle / Spring Boot** | 读取 `build.gradle(.kts)`、`settings.gradle(.kts)` 与父级 `gradlew`；Spring Boot 同样要求类级启动证据，`bootRun` 使用临时 init script 设置 `dsh.serviceDeck.mainClass`。非 Boot 的 `application` 模块仅在配置了主类，或能判定为应用入口时列一个默认 `run`。 |
+| **普通 Java** | 对未归任何 Maven/Gradle 项目管理的 Java 源码，按源码根目录分组，`javac` 编译到临时目录，再运行所选主类。需要 `java` 与 `javac`。单个普通主类若非工具类或已配置主类可保留；明显是工具/管理器/生成器/辅助类的单 `main`，以及多 `main` 库中的杂项入口会过滤。 |
+| **Node.js / Vue / Vite 等** | 按 `packageManager` 字段或最近的锁文件选择 npm / pnpm / yarn / bun。每个 package 只列一条默认应用入口，优先级为 `dev` → `dev:*` → `start` → `start:*` → `serve` → `serve:*` → `develop` → `app/server/web`；`build`、`test`、`lint`、`typecheck`、`preview`、`watch`、`storybook` 等脚本不列。声明 workspaces / `pnpm-workspace.yaml` / `lerna.json` 的根包如果脚本使用 turbo、nx、`pnpm --filter`、`--recursive`、`concurrently` 等聚合转发方式，则跳过其入口。非 private 的导出型组件库（`exports`/`types`/`module`，且没有 `index.html` 或应用信号）、`vite build --watch` 构建脚本和 Storybook 库脚本会被过滤；带 `index.html` 的真实 Vite 应用即使同时使用 Storybook 也保留。命令是 `<package-manager> run <script>`。 |
 | **Python** | `manage.py` → Django；`FastAPI()` → `python -m uvicorn module:var`；`Flask()` → `python -m flask --app module:var run`；Streamlit、Gradio 及带 `if __name__ == "__main__"` 的常见入口脚本。优先使用工作区内真实虚拟环境的 Python 入口；不用工作区外的虚拟环境目录。 |
 | **Go** | 在 `go.mod` 模块内查找 `package main` + `func main()`，运行 `go run .` 或 `go run ./cmd/xxx`。纯库模块跳过。 |
 | **Rust** | 读取 `Cargo.toml` 的 `[[bin]]`、`src/main.rs` 与 `src/bin/*.rs`，运行 `cargo run --bin <name>`；仅库 crate 跳过。 |
@@ -105,7 +116,10 @@ window.__ModuleLoader__.load({
 
 ### 重要限制
 
-- **只支持静态默认约定**：自定义 Maven/Gradle 任务、非标准源码目录、非标准 Python 框架入口、复杂 monorepo 编排器（Nx/Turbo 等）不会自动推导；可以用构建文件里的现成脚本，但发现规则只识别上述模式。
+- **只支持静态默认约定**：自定义 Maven/Gradle 任务、非标准源码目录、非标准 Python 框架入口、其他 monorepo 编排器不会自动推导；可以用构建文件里的现成脚本，但发现规则只识别上述模式。
+- **Java 非 Boot 入口是保守规则**：优先使用构建文件里显式配置的 `mainClass`；没有配置时，单主类除非像工具/管理器/生成器/辅助类才保留，多主类只保留名称像应用入口（`Main`、`App`、`Application`、`Server`、`Launcher` 等）的类。命名很特殊的真实普通 Java 应用可能被遗漏；Boot 应用不受这个命名规则影响。
+- **Node 入口是每包一条**：不会同时列 `dev` 与 `start` 变体；具有 `index.html` 的真实 Vite 单项目不会被 Storybook 依赖误删。独立 Electron 应用和其前端 package 会各自保留一条默认入口，不按包名去重。
+- **过滤是保守的路径启发式**：明确位于 `tests` / `docs/benchmarks` / `examples` / `mock` / `playground` 等目录的项目会跳过；被重命名成应用名称的测试脚本无法仅靠静态路径识别。显式 `<IsTestProject>true</IsTestProject>`、带测试项目名的 `.Tests` 项目和更新辅助项目会跳过。
 - **不安装依赖**：不会运行 `npm install`、`pip install`、`cargo fetch` 或 Maven 下载。依赖缺失、插件缺失、端口占用等错误会在启动后显示在日志或错误行。
 - Maven 普通 Java 通过 `exec:java` 目标启动；如果项目/本地仓库没有可用的 exec 插件会失败并显示日志。多模块中直接运行一个模块不会自动构建同仓 sibling 依赖，需要这些依赖已经安装/缓存；本插件不会擅自执行 reactor 构建。
 - Gradle 多主类覆盖依赖运行时 init script 和 Gradle `JavaExec.mainClass`；本机未安装 Gradle，因此真实 Gradle 启动未做端到端运行验证，只验证了扫描命令与参数。
@@ -158,7 +172,7 @@ npm pack --dry-run
 
 验证范围：
 
-- **扫描器**：Maven 多模块 + 父 wrapper + 同模块多主类；Gradle 多项目与多主类参数；Node 包管理器/脚本过滤；Python/Go/Rust/.NET/PHP/Ruby；依赖/构建/链接/外链 wrapper/外链 venv 跳过；扫描不执行脚本；缺工具标记。
+- **扫描器**：Maven 多模块 + 父 wrapper + 多个真实启动类（注解、`SpringApplication.run`、`SpringApplicationBuilder`）；同文件工具 `main`、注释/字符串伪证据、只有 Boot 模块上下文但没有启动证据的 `main` 均排除；`com.example.demo` 包与 `DemoApplication` 不被名称误杀；Gradle 多项目与多主类参数；Node 默认入口选择、workspace 聚合转发过滤、非 private 导出组件库与 `vite build --watch` 过滤、带 `index.html` 的 Storybook 应用保留；Python/Go/Rust/.NET/PHP/Ruby 的非应用路径过滤；显式 `IsTestProject` 与更新辅助项目过滤；依赖/构建/链接/外链 wrapper/外链 venv 跳过；扫描不执行脚本；缺工具标记。
 - **真实进程**：两个 Node 服务并行、stdout/stderr 不串、独立停止、重启新 PID 与新日志 epoch；相同服务在两个 scope 隔离；父进程退出后忽略 TERM 且断开 stdio 的子进程被确认清理；忽略 TERM 的 leader 被升级 SIGKILL；无法确认停止时拒绝重启；临时 Java 类目录清理。
 - **Host / API**：同一工作区不同会话共享运行状态并能互相停止；不同工作区隔离；前端传路径/命令/工作区 ID/额外字段被拒绝；运行中服务被移除后保留已移除记录且只能停止/日志；无已知服务 ID 不执行。
 - **真实端到端**：普通 Java `main` 与 `npm run dev` 同时启动、日志隔离、独立停止；本机 Maven 3.9.11 / JDK 17 离线缓存中的真实多模块 Spring Boot 3.5.11 样例编译、启动并输出标记（缓存不完整时该测试会跳过）。

@@ -27,7 +27,7 @@ test('Maven multi-module discovery uses a parent wrapper, keeps multiple main cl
       </parent>
       <groupId>example</groupId><artifactId>parent</artifactId><version>1.0.0</version>
       <packaging>pom</packaging>
-      <modules><module>app</module><module>common</module></modules>
+      <modules><module>app</module><module>common</module><module>bootlib</module></modules>
     </project>`,
     'mvnw': '#!/bin/sh\nexit 0\n',
     'app/pom.xml': `<project>
@@ -36,19 +36,49 @@ test('Maven multi-module discovery uses a parent wrapper, keeps multiple main cl
       <artifactId>app</artifactId>
       <dependencies><dependency><groupId>org.springframework.boot</groupId><artifactId>spring-boot-starter-web</artifactId></dependency></dependencies>
     </project>`,
-    'app/src/main/java/demo/Application.java': `package demo; public class Application { public static void main(String[] args) {} }`,
-    'app/src/main/java/demo/AdminApplication.java': `package demo; public class AdminApplication { public static void main(String... args) {} }`,
-    'app/src/main/java/demo/Helper.java': `package demo; public class Helper {}`,
+    'app/src/main/java/com/example/demo/Application.java': `package com.example.demo;
+      @SpringBootApplication
+      public class Application {
+        public static void main(String[] args) {}
+      }
+      class ExtraTool {
+        public static void main(String[] args) {}
+      }`,
+    'app/src/main/java/com/example/demo/AdminApplication.java': `package com.example.demo;
+      import org.springframework.boot.SpringApplication;
+      public class AdminApplication {
+        public static void main(String... args) { SpringApplication.run(AdminApplication.class, args); }
+      }`,
+    'app/src/main/java/com/example/demo/BuilderApplication.java': `package com.example.demo;
+      import org.springframework.boot.builder.SpringApplicationBuilder;
+      public class BuilderApplication {
+        public static void main(String[] args) {
+          new SpringApplicationBuilder(BuilderApplication.class).run(args);
+        }
+      }`,
+    'app/src/main/java/com/example/demo/FakeBoot.java': `package com.example.demo;
+      public class FakeBoot {
+        public static void main(String[] args) {
+          // @SpringBootApplication
+          /* SpringApplication.run(FakeBoot.class, args); */
+          String example = "SpringApplication.run(FakeBoot.class, args) @SpringBootApplication";
+          System.out.println(example);
+        }
+      }`,
+    'app/src/main/java/com/example/demo/Helper.java': `package com.example.demo; public class Helper {}`,
     'common/pom.xml': `<project><modelVersion>4.0.0</modelVersion><parent><groupId>example</groupId><artifactId>parent</artifactId><version>1.0.0</version></parent><artifactId>common</artifactId></project>`,
     'common/src/main/java/demo/Shared.java': `package demo; public class Shared { public static void helper() {} }`,
+    'bootlib/pom.xml': `<project><modelVersion>4.0.0</modelVersion><parent><groupId>example</groupId><artifactId>parent</artifactId><version>1.0.0</version></parent><artifactId>bootlib</artifactId></project>`,
+    'bootlib/src/main/java/demo/ToolMain.java': `package demo; public class ToolMain { public static void main(String[] args) {} }`,
   }, { executables: ['mvnw'] })
 
   const result = await scanWorkspace(root)
   const boot = result.services.filter((service) => service.group === 'spring-boot-maven')
-  assert.equal(boot.length, 2)
-  assert.deepEqual(boot.map((service) => service.name).sort(), ['app · AdminApplication', 'app · Application'])
+  assert.equal(boot.length, 3)
+  assert.deepEqual(boot.map((service) => service.name).sort(), ['AdminApplication', 'Application', 'BuilderApplication'])
   for (const service of boot) {
-    assert.match(service.command, /^\.\/mvnw -f app\/pom\.xml spring-boot:run -Dspring-boot\.run\.main-class=demo\./)
+    assert.match(service.command, /^\.\/mvnw -f app\/pom\.xml spring-boot:run -Dspring-boot\.run\.main-class=com\.example\.demo\./)
+    assert.ok(service.command.endsWith(`main-class=com.example.demo.${service.name}`))
     assert.ok(service.hints.includes('parent-wrapper'))
     assert.equal(service.relativePath, 'app')
     assert.equal(service.missingTools.length, 0)
@@ -56,6 +86,8 @@ test('Maven multi-module discovery uses a parent wrapper, keeps multiple main cl
     assert.equal(service.launch.cwd, root)
   }
   assert.equal(result.services.filter((service) => service.relativePath === 'common').length, 0)
+  assert.equal(result.services.filter((service) => service.relativePath === 'bootlib').length, 0)
+  assert.ok(!result.services.some((service) => service.name === 'ExtraTool' || service.name === 'FakeBoot'))
   assert.ok(result.services.every((service) => typeof service.launch === 'object'))
   assert.ok(result.publicServices.every((service) => !('launch' in service) && !('signature' in service)))
   assert.ok(result.stats.skippedProjects >= 2)
@@ -68,8 +100,14 @@ test('Gradle multi-project discovery finds Spring Boot and application modules a
     'common/build.gradle': "plugins { id 'java-library' }\n",
     'common/src/main/java/demo/Shared.java': `package demo; class Shared {}`,
     'app/build.gradle': "plugins { id 'org.springframework.boot' version '3.5.14'; id 'java' }\n",
-    'app/src/main/java/demo/App.java': `package demo; public class App { public static void main(String[] args) {} }`,
-    'app/src/main/java/demo/OtherApp.java': `package demo; public class OtherApp { public static void main(String[] args) {} }`,
+    'app/src/main/java/demo/App.java': `package demo;
+      @SpringBootApplication
+      public class App { public static void main(String[] args) {} }
+      class LocalTool { public static void main(String[] args) {} }`,
+    'app/src/main/java/demo/OtherApp.java': `package demo;
+      import org.springframework.boot.SpringApplication;
+      public class OtherApp { public static void main(String[] args) { SpringApplication.run(OtherApp.class, args); } }`,
+    'app/src/main/java/demo/UtilityMain.java': `package demo; public class UtilityMain { public static void main(String[] args) {} }`,
     'tool/build.gradle': "plugins { id 'application'; id 'java' }\n",
     'tool/src/main/java/demo/Tool.java': `package demo; public class Tool { public static void main(String[] args) {} }`,
   }, { executables: ['gradlew'] })
@@ -77,6 +115,7 @@ test('Gradle multi-project discovery finds Spring Boot and application modules a
   const result = await scanWorkspace(root, { gradleInitScript: '/tmp/service-deck.init.gradle' })
   const boot = result.services.filter((service) => service.group === 'spring-boot-gradle')
   assert.equal(boot.length, 2)
+  assert.deepEqual(boot.map((service) => service.name).sort(), ['App', 'OtherApp'])
   for (const service of boot) {
     assert.match(service.command, /^\.\/gradlew -p app --init-script \/tmp\/service-deck\.init\.gradle -Ddsh\.serviceDeck\.mainClass=demo\./)
     assert.match(service.command, /bootRun --console=plain$/)
@@ -85,11 +124,13 @@ test('Gradle multi-project discovery finds Spring Boot and application modules a
   }
   const tool = result.services.find((service) => service.relativePath === 'tool')
   assert.equal(tool.group, 'java-gradle')
+  assert.equal(tool.name, 'Tool')
   assert.match(tool.command, /^\.\/gradlew -p tool --init-script .* -Ddsh\.serviceDeck\.mainClass=demo\.Tool run --console=plain$/)
   assert.equal(result.services.filter((service) => service.relativePath === 'common').length, 0)
+  assert.ok(!result.services.some((service) => service.name === 'LocalTool' || service.name === 'UtilityMain'))
 })
 
-test('Node scripts honor package managers, include dev/start/serve scripts, exclude builds/tests, and never execute', async (t) => {
+test('Node chooses one default entry per package, prefers dev, honors package managers, and never executes', async (t) => {
   const root = await workspace(t, {
     'yarn.lock': '# shared lock at root\n',
     'web/pnpm-lock.yaml': 'lockfileVersion: 9\n',
@@ -111,11 +152,7 @@ test('Node scripts honor package managers, include dev/start/serve scripts, excl
   })
   const result = await scanWorkspace(root, { envPath: process.env.PATH ?? '' })
   const web = result.services.filter((service) => service.relativePath === 'web')
-  assert.deepEqual(web.map((service) => service.command).sort(), [
-    'pnpm run dev',
-    'pnpm run preview',
-    'pnpm run start:api',
-  ])
+  assert.deepEqual(web.map((service) => service.command), ['pnpm run dev'])
   assert.ok(web.every((service) => service.group === 'node'))
   assert.ok(web.some((service) => service.technology === 'Vue + Vite'))
   const admin = result.services.find((service) => service.relativePath === 'admin')
@@ -127,6 +164,93 @@ test('Node scripts honor package managers, include dev/start/serve scripts, excl
     const manager = service.command.split(' ')[0]
     return service.missingTools.includes(manager) && service.missingTools.includes('node')
   }))
+})
+
+test('Node filters workspace forwarding, non-private exported libraries, and Storybook libraries without hiding real apps', async (t) => {
+  const root = await workspace(t, {
+    'package.json': JSON.stringify({
+      name: 'monorepo',
+      private: true,
+      packageManager: 'pnpm@9.0.0',
+      workspaces: ['apps/*', 'packages/*'],
+      scripts: { dev: 'turbo run dev', start: 'pnpm -r run dev', build: 'turbo run build' },
+    }),
+    'pnpm-workspace.yaml': 'packages:\n  - apps/*\n  - packages/*\n',
+    'pnpm-lock.yaml': 'lockfileVersion: 9\n',
+    'apps/web/package.json': JSON.stringify({
+      name: 'web-app',
+      private: true,
+      scripts: { dev: 'vite', preview: 'vite preview', build: 'vite build' },
+      devDependencies: { vite: '^6', vue: '^3' },
+    }),
+    'apps/web/index.html': '<div id="app"></div>\n',
+    'packages/ui/package.json': JSON.stringify({
+      name: '@demo/ui',
+      private: false,
+      exports: { '.': './dist/index.js' },
+      types: './dist/index.d.ts',
+      scripts: { dev: 'vite build --watch' },
+    }),
+    'packages/ui/src/index.js': 'export {}\n',
+    'packages/widgets/package.json': JSON.stringify({
+      name: '@demo/widgets',
+      exports: './dist/index.js',
+      types: './dist/index.d.ts',
+      scripts: { dev: 'vite' },
+    }),
+    'apps/storybook-app/package.json': JSON.stringify({
+      name: 'storybook-app',
+      private: true,
+      scripts: { dev: 'vite', storybook: 'storybook dev -p 6006' },
+      devDependencies: { vite: '^6', vue: '^3', '@storybook/vue3': '^8' },
+    }),
+    'apps/storybook-app/index.html': '<div id="app"></div>\n',
+  })
+  const result = await scanWorkspace(root)
+  const node = result.services.filter((service) => service.group === 'node')
+  assert.deepEqual(node.map((service) => service.relativePath).sort(), ['apps/storybook-app', 'apps/web'])
+  assert.ok(node.every((service) => service.command === 'pnpm run dev'))
+  assert.ok(!result.services.some((service) => service.relativePath === '.' || service.relativePath === 'packages/ui' || service.relativePath === 'packages/widgets'))
+})
+
+test('non-application project paths and auxiliary projects are filtered without touching package layout', async (t) => {
+  const root = await workspace(t, {
+    'node-demo/package.json': JSON.stringify({ name: 'node-demo', scripts: { dev: 'vite' } }),
+    'node-demo/index.html': '<div id="app"></div>\n',
+    'examples/node-demo/package.json': JSON.stringify({ scripts: { dev: 'vite' } }),
+    'playground/node-demo/package.json': JSON.stringify({ scripts: { dev: 'vite' } }),
+    'tests/node-demo/package.json': JSON.stringify({ scripts: { dev: 'vite' } }),
+    'docs/pyapp/app.py': 'if __name__ == "__main__":\n    print("never")\n',
+    'examples/pyapp/app.py': 'if __name__ == "__main__":\n    print("never")\n',
+    'service/app.py': 'if __name__ == "__main__":\n    print("never")\n',
+    'examples/goapp/go.mod': 'module example.com/goapp\n\ngo 1.22\n',
+    'examples/goapp/main.go': 'package main\nfunc main() {}\n',
+    'goapp/go.mod': 'module example.com/goapp\n\ngo 1.22\n',
+    'goapp/main.go': 'package main\nfunc main() {}\n',
+    'docs/benchmarks/rustapp/Cargo.toml': '[package]\nname = "rustapp"\nversion = "0.1.0"\n',
+    'docs/benchmarks/rustapp/src/main.rs': 'fn main() {}\n',
+    'plain/src/Main.java': 'public class Main { public static void main(String[] args) {} }',
+    'lib/src/AdminManager.java': 'public class AdminManager { public static void main(String[] args) {} }',
+    'docs/benchmarks/Probe.java': 'public class Probe { public static void main(String[] args) {} }',
+    'tests/java/TestMain.java': 'public class TestMain { public static void main(String[] args) {} }',
+    'examples/java/ExampleMain.java': 'public class ExampleMain { public static void main(String[] args) {} }',
+    'web/Web.csproj': '<Project Sdk="Microsoft.NET.Sdk.Web"></Project>',
+    'tests/dotnet/TestWeb.csproj': '<Project Sdk="Microsoft.NET.Sdk.Web"></Project>',
+    'UpdateHelper/UpdateHelper.csproj': '<Project Sdk="Microsoft.NET.Sdk.Web"></Project>',
+    'UnitRunner/UnitRunner.csproj': '<Project Sdk="Microsoft.NET.Sdk.Web"><PropertyGroup><IsTestProject>true</IsTestProject></PropertyGroup></Project>',
+    'examples/php/artisan': '<?php echo "never";\n',
+    'examples/ruby/config.ru': 'run ->(_env) { [200, {}, ["ok"]] }\n',
+  })
+  const result = await scanWorkspace(root)
+  const relative = result.services.map((service) => service.relativePath)
+  assert.ok(relative.includes('node-demo'))
+  assert.ok(relative.includes('service'))
+  assert.ok(relative.includes('goapp'))
+  assert.ok(relative.includes('plain'))
+  assert.ok(relative.includes('web'))
+  assert.ok(!relative.some((directory) => directory.includes('examples') || directory.includes('playground')
+    || directory.startsWith('tests') || directory.startsWith('docs') || directory.includes('UpdateHelper') || directory.includes('UnitRunner')))
+  assert.ok(!result.services.some((service) => service.name === 'AdminManager'))
 })
 
 test('discovers representative Python, Go, Rust, .NET, PHP, and Ruby projects without running them', async (t) => {
@@ -232,7 +356,7 @@ test('an external wrapper symlink is ignored rather than executed', async (t) =>
   const root = await workspace(t, {
     'pom.xml': '<project><groupId>x</groupId><artifactId>app</artifactId><version>1</version><dependencies><dependency><groupId>org.springframework.boot</groupId><artifactId>spring-boot-starter</artifactId></dependency></dependencies></project>',
     'mvnw': { symlink: fakeWrapper, type: 'file' },
-    'src/main/java/demo/App.java': 'package demo; public class App { public static void main(String[] args) {} }',
+    'src/main/java/demo/App.java': 'package demo; @SpringBootApplication public class App { public static void main(String[] args) {} }',
   })
 
   const result = await scanWorkspace(root)
