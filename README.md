@@ -6,7 +6,7 @@ DeepSeek Harness（DSH）的本地服务工作台。它在当前会话的**原�
 - 插件显示名：**服务** / **Services**
 - GitHub 仓库名：`dsh-plugin-service-deck`
 - 运行版本验证：DSH `0.3.0-rc.3`、Node `20.19.5`
-- 当前版本：`0.1.2`
+- 当前版本：`0.1.3`
 
 ## 功能
 
@@ -40,6 +40,27 @@ DeepSeek Harness（DSH）的本地服务工作台。它在当前会话的**原�
 - 子进程不再被插件强制设置 `FORCE_COLOR=0` / `NO_COLOR=1`。默认在管道中设置 `FORCE_COLOR=1` 与 `CLICOLOR_FORCE=1`，让常用工具/Node `util.styleText` 等输出颜色；如果父环境已有 `NO_COLOR`、`FORCE_COLOR=0`、`CLICOLOR=0`、`CLICOLOR_FORCE=0`、`NODE_DISABLE_COLORS` 或 `TERM=dumb`，插件不覆盖用户的显式偏好。
 - 左右栏响应按插件自己的容器宽度（`.sd-root` 上的容器查询）判断，而不是 DSH 整窗宽度；实际服务区比窗口窄（例如扣掉 280px 工作区侧栏）。常规布局还会把左栏上限限制为 `calc(100% - 280px)`，保证保存过的宽树宽不会把控制台挤到不可用；容器窄于 760px 时自动切换为两列固定比例并隐藏拖拽条。
 
+### 0.1.3 Java 运行配置
+
+- Java 服务新增**运行配置**：扫描到的默认配置可以编辑、重置；可以从默认或已保存副本再复制出独立副本。默认配置不能删除；同一来源下名称必须唯一，不同模块/源码可以使用相同名称。运行中的副本不能删除。编辑正在运行的配置会保存，但只在**编辑弹窗内**提示“当前进程不会受保存影响；下次启动或重启时生效”。
+- 没有源文件或源文件被删除后，已保存的副本仍保留在列表里，方便停止旧进程或查看日志，但不能启动、重启或继续复制。每次从本地文件读取配置时都会重新做完全部校验；如果存盘文件被手工改成危险参数，界面会标为无效并阻止启动，修复保存后恢复。
+- 配置保存在本机用户数据，不写入工作区：`${DSH_PROFILE_DIR:-~/.dsh}/plugin-data/dsh-plugin-service-deck/java-run-configs.json`。目录权限 `0700`、文件权限 `0600`，使用临时文件 + `fsync` + rename 原子写入；按工作区 ID 隔离，Host/会话重新创建后仍然保留。文件损坏会让操作显示结构化错误，不会加载半份数据。
+- **环境变量不是加密密钥库**：值以明文保存在上面的本机文件中。编辑器中每个值默认掩码显示，可逐项“显示/隐藏”；提示为“本机明文保存，不写入项目。插件不主动回显变量值，应用自身可能输出。”插件不在服务列表、启动命令或自身系统日志中打印变量值，但目标应用自身会输出什么不在插件控制范围内。
+- 运行配置只用于 Java 服务；其他语言仍只有扫描默认命令。能力矩阵如下：
+
+| Java 启动类型 | Spring profiles | JVM 选项 | 程序参数 | 环境变量 |
+| --- | --- | --- | --- | --- |
+| Spring Boot · Maven | 支持 | 支持 | 支持 | 支持 |
+| Spring Boot · Gradle | 支持 | 支持 | 支持 | 支持 |
+| Java · Maven (`exec:java`) | 不支持 | 不支持 | 支持 | 支持 |
+| Java · Gradle `run` | 不支持 | 支持 | 支持 | 支持 |
+| 普通 Java（`javac`/`java`） | 不支持 | 支持 | 支持 | 支持 |
+
+  `java-maven` 的 JVM 选项被禁用，因为 `exec:java` 运行在 Maven 自己的 JVM 中；禁用项在弹窗中都有简短说明。
+- 参数文本每行一个参数（也接受空白分隔）；支持单/双引号分组，双引号内 `\"` 与 `\\` 转义，其他反斜杠按字面保留。**不经过 shell**，不做 `$VAR`、`~` 或命令替换。Maven 启动器（Spring Boot Maven 与 Java Maven）无法无损传递同时包含单引号和双引号的同一个参数，会在保存前以 `CONFIG_ARG_QUOTE_UNSUPPORTED` 拒绝；其他 Java 启动类型没有这个限制。
+- JVM 选项使用安全允许列表：内存/栈类 `-Xms/-Xmx/-Xmn/-Xss`、安全的 `-XX`、`-Xlog`、模块 `--add-opens/--add-exports/--add-modules` 等，以及 `-Dname=value` 系统属性。`-javaagent`/`-agentlib`/`-agentpath`、classpath/module-path/patch-module、`-XX:OnError`/`OnOutOfMemoryError`、heap dump 路径、远程 JMX 等会被拒绝。环境变量键只允许 `[A-Za-z_][A-Za-z0-9_]*`，大小写不敏感去重，且不能覆盖 `PATH`、`JAVA_HOME`、`MAVEN_OPTS`、`GRADLE_*`、`DSH_*`、`LD_*`/`DYLD_*`、Node 包管理器变量等执行器变量；也有数量与总大小上限。
+- 界面保持 0.1.2 的控制台高度：复制/编辑按钮放在已有“启动命令”一行的右侧，不新增常驻配置栏；默认配置不再重复显示“扫描默认配置”，下次启动提示只在编辑弹窗出现。左树行的两个快捷按钮不占类名宽度，只在悬停或键盘聚焦该行时显示。弹窗首屏以名称等可编辑项开头，主体独立滚动，底部“取消/保存配置”始终位于浮动输入框上方；640px 窄屏也已验证。
+
 ## 安装与启用
 
 本仓库不自动安装到任何 DSH 配置，也不发布或推送。
@@ -57,7 +78,7 @@ DeepSeek Harness（DSH）的本地服务工作台。它在当前会话的**原�
 
 ```sh
 npm pack
-dsh plugin add ./dsh-plugin-service-deck-0.1.2.tgz
+dsh plugin add ./dsh-plugin-service-deck-0.1.3.tgz
 ```
 
 后一条命令来自 DSH 内置插件文档。本次开发**没有实际执行安装**，没有改动用户的 DSH profile 或插件配置，也没有把本插件安装到本机 DSH；安装后需要在 DSH 的插件界面确认/启用，并在新会话中查看效果。
@@ -96,6 +117,7 @@ window.__ModuleLoader__.load({
 4. 拖动左栏与右栏之间的分隔条调整宽度；双击恢复默认宽度。
 5. 日志区的“跟随”在滚到底部时自动滚动；向上滚动会自动关闭跟随。可随时清空主机保留的该服务日志。
 6. 编辑工程文件后点击右上的刷新按钮重新静态扫描；已有运行进程不会被刷新停止。
+7. Java 服务在“启动命令”一行右侧提供“复制配置 / 编辑配置”。复制会预填当前配置并生成独立副本；副本可以再次复制。编辑、重置、删除都在弹窗中确认，运行中的副本不能删除。环境变量值默认掩码，逐项“显示”后才展开。运行中的编辑保存后需等“下一次启动或重启”生效。
 
 ### 状态
 
@@ -135,6 +157,8 @@ window.__ModuleLoader__.load({
 - **不安装依赖**：不会运行 `npm install`、`pip install`、`cargo fetch` 或 Maven 下载。依赖缺失、插件缺失、端口占用等错误会在启动后显示在日志或错误行。
 - Maven 普通 Java 通过 `exec:java` 目标启动；如果项目/本地仓库没有可用的 exec 插件会失败并显示日志。多模块中直接运行一个模块不会自动构建同仓 sibling 依赖，需要这些依赖已经安装/缓存；本插件不会擅自执行 reactor 构建。
 - Gradle 多主类覆盖依赖运行时 init script 和 Gradle `JavaExec.mainClass`；本机未安装 Gradle，因此真实 Gradle 启动未做端到端运行验证，只验证了扫描命令与参数。
+- Java 运行配置额外参数不经过 shell；Maven 对同时含单双引号的参数有无损传递限制（见上），也不做变量展开。`java-maven` 的 `exec:java` 无法设置目标 JVM 选项或 Spring profiles。`java-maven` 与 Gradle 的配置参数目前只有启动 builder/API 级验证，没有真实启动端到端测试；真实双配置运行覆盖的是普通 Java 与 Spring Boot Maven。
+- 保存的 Java 运行配置只在本机、按工作区 ID 保存，不随仓库迁移；环境变量为明文，因此不要把长期密钥当作受保护数据。插件不会主动回显变量值，但应用自身的日志、错误或 `ps` 类进程信息仍可能暴露它，插件不能保证。
 - 由各语言运行时安装方式决定的可执行包装器支持有限，见下面 **Windows**。
 - 服务没有交互式 stdin、终端模拟、端口分配或健康检查；日志为内存中的只读 stdout/stderr 流。输出上限为每个服务 2000 行、256 KiB，单行超过 32 KiB 会截断；清空日志会轮换日志 epoch。
 - 可执行文件和依赖错误可能以英文运行时日志显示；缺少工具、权限/路径拒绝、工作区/服务错误在 UI 和 API 中使用结构化错误码。
@@ -151,8 +175,12 @@ window.__ModuleLoader__.load({
 | `catalog` | `sessionId` |
 | `sync` | `sessionId`，可选 `watch: { serviceId, after?, epoch? }` |
 | `start` / `stop` / `restart` / `clear` | `sessionId`, `serviceId` |
+| `configGet` | `sessionId`, `serviceId` |
+| `configSave` | `sessionId`, `serviceId`, `name`, `profiles`, `jvmOptions`, `programArgs`, `env` |
+| `configCreate` | `sessionId`, `sourceServiceId`, `name`, `profiles`, `jvmOptions`, `programArgs`, `env` |
+| `configReset` / `configDelete` | `sessionId`, `serviceId` |
 
-任何 `path`、`cwd`、`command`、`args`、`env`、`workspaceId` 或多余字段都会被拒绝（HTTP 400）。Host 的 `catalog` 只返回 `publicServices`；`launch`、绝对路径、`cwd` 与 Java 源文件列表不会下发客户端。
+任何 `path`、`cwd`、`command`、`args`、`mainClass`、`module`、`workspaceId` 或多余字段都会被拒绝（HTTP 400）。配置 API 只接受上表的 Java 字段；`env` 每项只能有 `key` 和 `value`，最多 64 项。Host 的 `catalog` 只返回 `publicServices` 和 `runConfig` 摘要（`envKeys` 仅列键名，不含值）；`launch`、绝对路径、`cwd` 与 Java 源文件列表不会下发客户端。完整环境变量值只在当前一个配置的 `configGet` 响应中出现，供编辑器编辑。
 
 Host 启动服务前会：
 
@@ -160,7 +188,8 @@ Host 启动服务前会：
 2. 只接受 `workspaceRegistry.list()` 中 `sessionIds` 包含该 Session 的唯一工作区；
 3. 检查 `workingDirectory.host(session)` 为空，并且当前工作目录仍在工作区 realpath 内；
 4. 重新静态扫描并只用扫描产出的 Service ID 查找内部启动计划；
-5. 复查启动目录 realpath、可执行文件 realpath、Java 源文件 realpath 都在工作区内，拒绝链接逃逸。
+5. 复查启动目录 realpath、可执行文件 realpath、Java 源文件 realpath 都在工作区内，拒绝链接逃逸；
+6. 读取 Java 运行配置后每次重新规范化/校验（不信任存盘内容），并与扫描到的来源、模块和主类绑定；无效或来源缺失的配置不能启动或重启。
 
 合法虚拟环境的 `python` 通常是指向系统解释器的符号链接；`venv` 目录与 `bin`/`Scripts` 目录本身必须是工作区内真实目录，最终解释器链接可以指向系统 Python。指向工作区外的 `.venv` 目录或外部 wrapper 链接会被跳过。
 
@@ -183,7 +212,7 @@ npm install --prefix .test-tmp/ui-preview-deps --no-save --ignore-scripts playwr
 npm run test:ui
 ```
 
-预览直接加载本目录的 `client.js`，用真实 React 18 根组件、真实 CSS 和真实 log parsing 渲染；只 mock Host 的 `fetch`/状态。测试宿主按本机 DSH 的 `ConversationRoot` 规则复刻默认 `flex: 1 0 auto` 与 `:has([data-conversation-composer-overlay])` 约束，并用固定的 `--dsh-composer-height: 152px` 浮动输入框覆盖层验证预留高度。全部服务名、路径、命令和日志都是通用合成数据。默认使用 `/Applications/Google Chrome.app/Contents/MacOS/Google Chrome`，可用环境变量 `DSH_UI_PREVIEW_CHROME` 覆盖。每次运行生成 `.test-tmp/ui-preview/screenshots/`（1000×744 明/暗、ANSI/普通日志、640×744 窄屏、650×744 且保存 560px 树宽、800×560 矮窗与 800×560 保存 560px 树宽）和 `.test-tmp/ui-preview/report.json`，截图保留供人工查看。
+预览直接加载本目录的 `client.js`，用真实 React 18 根组件、真实 CSS 和真实 log parsing 渲染；只 mock Host 的 `fetch`/状态。测试宿主按本机 DSH 的 `ConversationRoot` 规则复刻默认 `flex: 1 0 auto` 与 `:has([data-conversation-composer-overlay])` 约束，并用固定的 `--dsh-composer-height: 152px` 浮动输入框覆盖层验证预留高度。全部服务名、路径、命令和日志都是通用合成数据。默认使用 `/Applications/Google Chrome.app/Contents/MacOS/Google Chrome`，可用环境变量 `DSH_UI_PREVIEW_CHROME` 覆盖。每次运行生成 `.test-tmp/ui-preview/screenshots/`（1000×744 明/暗、ANSI/普通日志、640×744 窄屏、650×744 且保存 560px 树宽、800×560 矮窗与 800×560 保存 560px 树宽）和 `.test-tmp/ui-preview/report.json`，截图保留供人工查看。0.1.3 的配置流程还会生成 `preview-config-copy-dialog.png`、`preview-config-env-masked.png`、`preview-config-copy-from-clone.png`、`preview-config-edit-running.png`、`preview-config-delete-confirm.png`、`preview-config-unsupported-options.png` 和 `preview-640x744-config-dialog.png`。
 
 ```sh
 npm run check
@@ -195,17 +224,19 @@ npm pack --dry-run
 验证范围：
 
 - **扫描器**：Maven 多模块 + 父 wrapper + 多个真实启动类（注解、`SpringApplication.run`、`SpringApplicationBuilder`）；同文件工具 `main`、注释/字符串伪证据、只有 Boot 模块上下文但没有启动证据的 `main` 均排除；`com.example.demo` 包与 `DemoApplication` 不被名称误杀；Gradle 多项目与多主类参数；Node 默认入口选择、workspace 聚合转发过滤、非 private 导出组件库与 `vite build --watch` 过滤、带 `index.html` 的 Storybook 应用保留；Python/Go/Rust/.NET/PHP/Ruby 的非应用路径过滤；显式 `IsTestProject` 与更新辅助项目过滤；依赖/构建/链接/外链 wrapper/外链 venv 跳过；扫描不执行脚本；缺工具标记。
+- **Java 运行配置**：参数文本的单/双引号与空格/中文往返、Maven 同时含单双引号拒绝；profiles/JVM/环境变量允许与拒绝（javaagent、classpath、OnError、远程 JMX、保留环境变量、大小写重名）；五种 Java 启动类型的 profiles/JVM 能力矩阵；Spring Boot Maven property、`exec.args`、Gradle base64 init-script property 与普通 Java launch 的输出拼装；私有存储 0700/0600、原子写入、跨实例重载、workspace 隔离与损坏文件拒绝。
 - **真实进程**：两个 Node 服务并行、stdout/stderr 不串、独立停止、重启新 PID 与新日志 epoch；相同服务在两个 scope 隔离；父进程退出后忽略 TERM 且断开 stdio 的子进程被确认清理；忽略 TERM 的 leader 被升级 SIGKILL；无法确认停止时拒绝重启；临时 Java 类目录清理。新增真实 Node 子进程颜色测试：默认管道输出保留 ANSI SGR、`NO_COLOR` / `FORCE_COLOR=0` 的父偏好被尊重、颜色环境不会覆盖显式值。
 - **Host / API**：同一工作区不同会话共享运行状态并能互相停止；不同工作区隔离；前端传路径/命令/工作区 ID/额外字段被拒绝；运行中服务被移除后保留已移除记录且只能停止/日志；无已知服务 ID 不执行。
-- **真实端到端**：普通 Java `main` 与 `npm run dev` 同时启动、日志隔离、独立停止；本机 Maven 3.9.11 / JDK 17 离线缓存中的真实多模块 Spring Boot 3.5.11 样例编译、启动并输出标记（缓存不完整时该测试会跳过）。
-- **真实浏览器预览**：在 Chrome/Playwright 下渲染真实 `client.js` React 组件，检查根标记、三个宿主 scroll 容器为 `scrollHeight === clientHeight`、实际宿主 `scrollBody` 高度（不只是 `.viewArea`）、服务树和日志各自滚动、工具栏固定、日志底部可见且避开浮动输入框、命令折叠、follow 暂停/恢复、换行开关、服务切换隔离、ANSI/普通日志的着色、截断提示与无重复 `OUT`。同时验证 640px 窄屏、650px 面板恢复 560px 旧树宽（容器查询生效）、800px 面板恢复 560px 树宽时按 shell 宽度封顶、拖动分隔条加宽左栏后日志仍完整可见，以及去掉根标记时宿主恢复默认 flex 规则。
+- **Java 配置 Host/API**：配置保存/复制/重置/删除、同名拒绝与不同模块同名允许、默认不可删除、运行中不可删除、重启 Host 后保留、workspace 隔离、catalog 不含环境变量值；源文件删除后副本仍可查看/停止、拒绝启动/重启；手工改坏 store 后重新读取会标记无效、拒绝启动并可修复；存盘路径不在工作区。
+- **真实端到端**：普通 Java `main` 与 `npm run dev` 同时启动、日志隔离、独立停止；普通 Java 克隆实际收到带空格/中文的 `-D` 系统属性、程序参数和 env（env 只验证应用内布尔结果与哈希，不直接打印值）；本机 Maven 3.9.11 / JDK 17 离线缓存中的真实多模块 Spring Boot 3.5.11 样例编译、启动并输出标记；新增同一主类两个保存配置并发运行（不同 profiles、随机端口、程序参数、含空格的 `-D` 值、env 哈希，验证停一个另一个仍运行；包含字面单引号经 Maven 传参的往返）。缓存不完整时该测试会跳过。
+- **真实浏览器预览**：在 Chrome/Playwright 下渲染真实 `client.js` React 组件，检查根标记、三个宿主 scroll 容器为 `scrollHeight === clientHeight`、实际宿主 `scrollBody` 高度（不只是 `.viewArea`）、服务树和日志各自滚动、工具栏固定、日志底部可见且避开浮动输入框、命令折叠、follow 暂停/恢复、换行开关、服务切换隔离、ANSI/普通日志的着色、截断提示与无重复 `OUT`。同时验证 640px 窄屏、650px 面板恢复 560px 旧树宽（容器查询生效）、800px 面板恢复 560px 树宽时按 shell 宽度封顶、拖动分隔条加宽左栏后日志仍完整可见，以及去掉根标记时宿主恢复默认 flex 规则。0.1.3 配置流程覆盖：左树按钮默认隐藏、悬停显示且不占类名宽度；复制→保存→选中副本；环境变量默认掩码、显隐切换与提示文案；副本再次复制时预填且不出现删除/重置；编辑只请求当前配置；运行中编辑显示下次启动提示且删除禁用；删除确认取消/确认；不支持的 Java Maven 选项禁用并显示说明；640×744 弹窗保存/取消按钮始终高于浮动输入框。
 - **UI 挂载契约**：浏览器模块 id、单次 `conversation.view` 注册、`service-deck` id、order `20`、中英文 label、未注册 `views.actions` 或 header 注入点；词典与纯函数边界。
 - **打包**：`npm pack --dry-run --json` 检查运行文件、locale、icon、README、LICENSE 打包，测试和 `.test-tmp` 不打包。
 
 ### 未验证项
 
 - 没有把插件安装到本机用户的 DSH profile，也没有在已连接的 DSH GUI 内真实渲染“服务”页。亮/暗主题、拖拽、窄屏和保存树宽已在浏览器测试宿主中用真实 `client.js` 做了截图级验证，但不是对运行中 DSH GUI 的端到端截图；原生 slot/标签挂载契约已通过实时 Slot 检查和客户端契约测试确认。
-- Gradle、Go、Rust、.NET、PHP、Ruby 只有静态发现/命令构造的 fixture 测试；本机缺少 Gradle、Go、.NET、PHP/Composer，未对这些语言做真实启动端到端验证。普通 Java、npm 与 Maven Spring Boot 已真实运行。
+- Gradle、Go、Rust、.NET、PHP、Ruby 只有静态发现/命令构造的 fixture 测试（Java 运行配置另有上面列出的 launch 拼装测试）；本机缺少 Gradle、Go、.NET、PHP/Composer，未对这些语言做真实启动端到端验证。普通 Java、npm、Maven Spring Boot 已真实运行。`java-maven` 的 `exec:java` 也没有真实启动端到端验证，只覆盖能力/API/launch 拼装。
 - Windows 未实测；限制如上一节。
 - 真实 Maven 多模块 Spring Boot 测试使用本机缓存存在的完整版本；若本机缓存没有满足测试检查的版本，测试会自动跳过而不是下载。
 
@@ -213,15 +244,18 @@ npm pack --dry-run
 
 | 文件 | 作用 |
 | --- | --- |
-| `host.js` | Host 入口：注册 `/api/serviceDeck`、构造工作区解析器、管理器、临时 Gradle init script，并处理卸载清理 |
+| `host.js` | Host 入口：注册 `/api/serviceDeck`、构造工作区解析器、管理器、临时 Gradle init script、用户配置目录，并处理卸载清理 |
 | `lib/scanner.js` | 只读静态扫描与语言/框架发现，保留 Host 内部 `launch` 计划 |
 | `lib/parsers.js` | 轻量 XML/POM、Java main、Cargo 解析器（无第三方依赖） |
 | `lib/process-manager.js` | 工作区级运行表、并行进程、日志 epoch、进程组停止、失败不假装退出 |
 | `lib/log-store.js` | 限量日志环、stdout/stderr 分流、保留安全 ANSI SGR 并清理其余控制序列、分块行缓冲 |
 | `lib/workspace.js` | Session → 关联工作区的 Host 校验（不回退） |
-| `lib/service-deck.js` | 组合扫描、运行态与目录视图；保留“已移除”运行中服务 |
+| `lib/java-run-config.js` | Java 运行配置字段解析、profiles/JVM/env 安全校验、参数引用与五种启动类型的 launch 拼装 |
+| `lib/run-config-store.js` | 按工作区隔离的私有 JSON 配置存储：权限、校验、串行原子写入、损坏拒绝 |
+| `lib/gradle-init.js` | Gradle 多主类与运行配置的临时 init script（bean 属性解码后设置 `jvmArgs`/`args`/profiles） |
+| `lib/service-deck.js` | 组合扫描、运行态与目录视图；合并默认/副本 Java 配置并逐次重校验；保留“已移除”运行中服务 |
 | `lib/api.js` | 严格请求校验与 JSON Fetch handler |
-| `client.js` | 原生 `conversation.view` 客户端页、主题变量、容器查询布局、拖拽/键盘调宽、安全 ANSI/普通日志着色、轮询日志与操作 |
+| `client.js` | 原生 `conversation.view` 客户端页、主题变量、容器查询布局、拖拽/键盘调宽、安全 ANSI/普通日志着色、轮询日志、Java 运行配置弹窗与环境变量掩码 |
 | `test/*.test.js` | 单元、Host/API 集成、真实进程与颜色环境、离线 Spring Boot、UI 契约与 npm pack 测试 |
 | `test/preview/`、`test/ui-browser.test.js` | Chrome/Playwright 真实 React 浏览器预览、宿主 scroll 容器与容器查询回归、合成日志数据和截图 |
 

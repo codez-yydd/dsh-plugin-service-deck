@@ -174,16 +174,133 @@ async function openScenario(browser, dependencies, scenario) {
     const t = (key) => dictionary[key] ?? key
     const preview = {
       model,
+      baseServices: model.services,
       states: model.states,
       logsByService: model.logsByService,
       epochs: model.epochs,
       droppedByService: model.droppedByService,
+      defaults: {},
+      clones: {},
+      nextClone: 1,
+      configRequests: [],
     }
     window.__preview = preview
     window.__previewHelpers = helpers
     const response = (data) => new Response(JSON.stringify({ ok: true, data }), {
       status: 200,
       headers: { 'Content-Type': 'application/json' },
+    })
+    const failure = (code, message, status = 400) => new Response(JSON.stringify({ ok: false, error: { code, message } }), {
+      status,
+      headers: { 'Content-Type': 'application/json' },
+    })
+    const emptyFields = (base) => ({ name: base.name, profiles: '', jvmOptions: '', programArgs: '', env: [] })
+    const cloneFields = (fields) => ({
+      name: fields.name,
+      profiles: fields.profiles,
+      jvmOptions: fields.jvmOptions,
+      programArgs: fields.programArgs,
+      env: (fields.env || []).map(({ key, value }) => ({ key, value })),
+    })
+    const countLines = (text) => String(text || '').split('\n').map((line) => line.trim()).filter(Boolean).length
+    const uniqueCopyName = (name, names) => {
+      const root = name.length > 68 ? name.slice(0, 68) : name
+      let candidate = `${root} 副本`
+      if (!names.has(candidate)) return candidate
+      for (let index = 2; index < 1000; index += 1) {
+        candidate = `${root} 副本 ${index}`
+        if (!names.has(candidate)) return candidate
+      }
+      return `${root} 副本`
+    }
+    const summaryFor = (base, fields, kind, customized) => {
+      const profiles = String(fields.profiles || '').split(',').map((item) => item.trim()).filter(Boolean)
+      const env = fields.env || []
+      return {
+        kind,
+        sourceId: base.id,
+        sourceName: base.name,
+        mainClass: base.runConfig.mainClass,
+        module: base.runConfig.module,
+        capabilities: base.runConfig.capabilities,
+        profiles,
+        jvmOptionCount: countLines(fields.jvmOptions),
+        programArgCount: countLines(fields.programArgs),
+        envKeyCount: env.length,
+        envKeys: env.map(({ key }) => key),
+        customized,
+        sourceAvailable: true,
+        invalid: false,
+        canEdit: true,
+        canCopy: true,
+        canDelete: kind === 'clone',
+        canReset: kind === 'default' && customized,
+      }
+    }
+    const buildServices = () => {
+      const services = []
+      for (const base of preview.baseServices) {
+        if (!base.runConfig) {
+          services.push(base)
+          continue
+        }
+        const override = preview.defaults[base.id]
+        const fields = override || emptyFields(base)
+        services.push({ ...base, name: fields.name, runConfig: summaryFor(base, fields, 'default', Boolean(override)) })
+        for (const record of Object.values(preview.clones)) {
+          if (record.sourceId !== base.id) continue
+          services.push({
+            ...base,
+            id: record.id,
+            name: record.fields.name,
+            runConfig: summaryFor(base, record.fields, 'clone', true),
+          })
+        }
+      }
+      return services
+    }
+    const detailFor = (service, services) => {
+      const base = preview.baseServices.find((candidate) => candidate.id === service.runConfig.sourceId)
+      const fields = service.runConfig.kind === 'clone'
+        ? cloneFields(preview.clones[service.id].fields)
+        : cloneFields(preview.defaults[service.id] || emptyFields(base))
+      const capabilities = base.runConfig.capabilities
+      const capabilityNotes = {}
+      if (!capabilities.profiles) capabilityNotes.profiles = 'configNoteProfilesSpringBootOnly'
+      if (!capabilities.jvmOptions) capabilityNotes.jvmOptions = 'configNoteJvmMavenExecUnsupported'
+      const names = new Set(services.filter((candidate) => candidate.runConfig).map((candidate) => candidate.name))
+      const state = preview.states[service.id]
+      return {
+        serviceId: service.id,
+        kind: service.runConfig.kind,
+        sourceId: base.id,
+        sourceName: base.name,
+        mainClass: base.runConfig.mainClass,
+        module: base.runConfig.module,
+        name: fields.name,
+        profiles: fields.profiles,
+        jvmOptions: fields.jvmOptions,
+        programArgs: fields.programArgs,
+        env: fields.env,
+        capabilities,
+        capabilityNotes,
+        customized: service.runConfig.customized,
+        sourceAvailable: true,
+        active: Boolean(state && ['starting', 'running', 'stopping'].includes(state.status)),
+        status: state ? state.status : 'idle',
+        invalid: false,
+        invalidMessage: null,
+        deletable: service.runConfig.kind === 'clone',
+        resetAvailable: service.runConfig.kind === 'default' && Boolean(preview.defaults[service.id]),
+        suggestedCopyName: uniqueCopyName(service.name, names),
+      }
+    }
+    const fieldsFromBody = (body) => cloneFields({
+      name: body.name,
+      profiles: body.profiles,
+      jvmOptions: body.jvmOptions,
+      programArgs: body.programArgs,
+      env: body.env,
     })
     const logsFor = (serviceId) => preview.logsByService[serviceId] || []
     const watchFor = (serviceId, after = 0) => {
@@ -206,7 +323,7 @@ async function openScenario(browser, dependencies, scenario) {
       const body = JSON.parse(init.body || '{}')
       if (body.action === 'catalog') {
         return response({
-          services: preview.model.services,
+          services: buildServices(),
           states: preview.states,
           workspace: preview.model.workspace,
           stats: preview.model.stats,
@@ -225,7 +342,47 @@ async function openScenario(browser, dependencies, scenario) {
         preview.droppedByService[body.serviceId] = 0
         return response({ states: preview.states, watch: watchFor(body.serviceId, 0) })
       }
+      if (body.action === 'configGet') {
+        preview.configRequests.push({ action: 'configGet', serviceId: body.serviceId })
+        const services = buildServices()
+        const service = services.find((candidate) => candidate.id === body.serviceId)
+        if (!service) return failure('CONFIG_NOT_FOUND', 'The run configuration no longer exists.', 404)
+        if (!service.runConfig) return failure('CONFIG_UNSUPPORTED', 'Only Java services have run configurations.')
+        return response(detailFor(service, services))
+      }
+      if (body.action === 'configSave') {
+        const service = buildServices().find((candidate) => candidate.id === body.serviceId)
+        if (!service || !service.runConfig) return failure('CONFIG_NOT_FOUND', 'The run configuration no longer exists.', 404)
+        const fields = fieldsFromBody(body)
+        if (service.runConfig.kind === 'clone') preview.clones[body.serviceId].fields = fields
+        else preview.defaults[body.serviceId] = fields
+        return response({ serviceId: body.serviceId, kind: service.runConfig.kind, name: fields.name, customized: true })
+      }
+      if (body.action === 'configCreate') {
+        const source = buildServices().find((candidate) => candidate.id === body.sourceServiceId)
+        if (!source || !source.runConfig) return failure('CONFIG_NOT_FOUND', 'The source Java configuration no longer exists.', 404)
+        const id = `cfg-preview-${preview.nextClone++}`
+        const fields = fieldsFromBody(body)
+        preview.clones[id] = { id, sourceId: source.runConfig.sourceId, fields }
+        return response({ serviceId: id, kind: 'clone', sourceId: source.runConfig.sourceId, name: fields.name })
+      }
+      if (body.action === 'configReset') {
+        delete preview.defaults[body.serviceId]
+        const service = buildServices().find((candidate) => candidate.id === body.serviceId)
+        return response({ serviceId: body.serviceId, kind: 'default', name: service ? service.name : '', customized: false })
+      }
+      if (body.action === 'configDelete') {
+        if (!preview.clones[body.serviceId]) return failure('CONFIG_NOT_FOUND', 'The run configuration no longer exists.', 404)
+        if (preview.states[body.serviceId] && ['starting', 'running', 'stopping'].includes(preview.states[body.serviceId].status)) {
+          return failure('CONFIG_ACTIVE', 'The run configuration is active.', 409)
+        }
+        delete preview.clones[body.serviceId]
+        return response({ deleted: true, serviceId: body.serviceId })
+      }
       return response({ states: preview.states })
+    }
+    window.__previewSetState = (serviceId, status) => {
+      preview.states[serviceId] = { status, pid: status === 'running' ? 89123 : null, phase: null, exitCode: null, logEpoch: preview.epochs[serviceId] ?? 1 }
     }
     window.__previewAddLogs = (serviceId, count) => {
       const logs = preview.logsByService[serviceId] || (preview.logsByService[serviceId] = [])
@@ -601,6 +758,223 @@ async function prepareScreenshotState(page) {
   await page.waitForTimeout(80)
 }
 
+async function capture(page, name) {
+  const file = path.join(screenshotRoot, name + '.png')
+  await page.screenshot({ path: file })
+  return file
+}
+
+async function configModalGeometry(page) {
+  return page.evaluate(() => {
+    const rect = (selector) => {
+      const element = document.querySelector(selector)
+      if (!element) return null
+      const box = element.getBoundingClientRect()
+      return { top: box.top, bottom: box.bottom, left: box.left, right: box.right, width: box.width, height: box.height }
+    }
+    const body = document.querySelector('.sd-config-modal .sd-modal-body')
+    return {
+      viewportHeight: window.innerHeight,
+      composer: rect('.composer'),
+      modal: rect('.sd-config-modal'),
+      save: rect('.sd-config-save'),
+      cancel: rect('.sd-config-cancel'),
+      name: rect('.sd-config-name'),
+      body: body ? {
+        top: body.getBoundingClientRect().top,
+        bottom: body.getBoundingClientRect().bottom,
+        scrollTop: body.scrollTop,
+        scrollHeight: body.scrollHeight,
+        clientHeight: body.clientHeight,
+      } : null,
+    }
+  })
+}
+
+function assertModalAboveComposer(geometry, label) {
+  assert.ok(geometry.save, `${label}: save button exists`)
+  assert.ok(geometry.cancel, `${label}: cancel button exists`)
+  assert.ok(geometry.composer, `${label}: composer exists`)
+  assert.ok(geometry.save.bottom <= geometry.composer.top - 4, `${label}: save button clears the composer`)
+  assert.ok(geometry.cancel.bottom <= geometry.composer.top - 4, `${label}: cancel button clears the composer`)
+  assert.ok(geometry.save.top >= geometry.modal.top && geometry.save.bottom <= geometry.modal.bottom + 1, `${label}: save stays inside the dialog`)
+  assert.ok(geometry.cancel.top >= geometry.modal.top && geometry.cancel.bottom <= geometry.modal.bottom + 1, `${label}: cancel stays inside the dialog`)
+  assert.ok(geometry.modal.top >= 0 && geometry.modal.bottom <= geometry.viewportHeight, `${label}: dialog stays inside the viewport`)
+}
+
+async function runConfigFlow(page) {
+  const screenshots = []
+  const take = async (name) => screenshots.push(await capture(page, name))
+  const firstRow = page.locator('.sd-service-row').first()
+  const rowAction = firstRow.locator('.sd-service-config-actions')
+  const hiddenAction = await rowAction.evaluate((element) => {
+    const style = getComputedStyle(element)
+    return { opacity: style.opacity, pointerEvents: style.pointerEvents, position: style.position }
+  })
+  assert.equal(hiddenAction.opacity, '0', 'tree row config actions are hidden by default')
+  assert.equal(hiddenAction.pointerEvents, 'none')
+  assert.equal(hiddenAction.position, 'absolute', 'hidden actions do not take width from the class name')
+  const initialDetailText = await page.locator('.sd-detail').innerText()
+  assert.ok(!initialDetailText.includes('扫描默认配置'), 'the default detail does not repeat the scanned-default label')
+  assert.ok(!initialDetailText.includes('下次启动或重启时生效'), 'the next-start note stays inside the edit dialog')
+  await firstRow.locator('.sd-service-config-copy').focus()
+  await page.waitForFunction(() => getComputedStyle(document.querySelector('.sd-service-row .sd-service-config-actions')).opacity === '1')
+  await page.evaluate(() => document.activeElement?.blur())
+  await firstRow.hover()
+  await page.waitForFunction(() => getComputedStyle(document.querySelector('.sd-service-row .sd-service-config-actions')).opacity === '1')
+  await firstRow.locator('.sd-service-config-copy').click()
+  await page.waitForSelector('.sd-config-modal .sd-config-name')
+  await page.waitForFunction(() => document.querySelector('.sd-config-name')?.value === 'CatalogApplication 副本')
+  assert.equal(await page.locator('.sd-config-readonly').innerText(), '主类（只读）\ncom.example.CatalogApplication\n模块（只读）\nservices/catalog')
+  assert.ok((await page.locator('.sd-config-modal').innerText()).includes('预填自「CatalogApplication」'))
+
+  await page.fill('.sd-config-name', 'Catalog Local')
+  await page.fill('.sd-config-profiles', 'dev,local')
+  await page.fill('.sd-config-jvm', '-Dpreview.sys="本地 系统 值"')
+  await page.fill('.sd-config-args', '--server.port=0\n--app.message="你好 世界"')
+  await page.evaluate(() => { const body = document.querySelector('.sd-config-modal .sd-modal-body'); if (body) body.scrollTop = 0 })
+  const copyGeometry = await configModalGeometry(page)
+  assertModalAboveComposer(copyGeometry, 'copy dialog')
+  assert.ok(copyGeometry.name && copyGeometry.name.top >= copyGeometry.body.top - 1, 'name is the first editable field on the first screen')
+  await take('preview-config-copy-dialog')
+
+  await page.click('.sd-config-add-env')
+  const envRow = page.locator('.sd-config-env-row').last()
+  await envRow.locator('.sd-config-env-key').fill('APP_MODE')
+  const envValue = envRow.locator('.sd-config-env-value')
+  await envValue.fill('本地 明文值')
+  assert.equal(await envValue.getAttribute('type'), 'password', 'env values are masked by default')
+  const modalText = await page.locator('.sd-config-modal').innerText()
+  assert.ok(modalText.includes('本机明文保存，不写入项目。插件不主动回显变量值，应用自身可能输出。'))
+  assert.ok(!modalText.includes('本地 明文值'), 'a masked env value is not rendered as text')
+  await envRow.locator('.sd-config-env-toggle').click()
+  await page.waitForFunction(() => document.querySelector('.sd-config-env-value')?.getAttribute('type') === 'text')
+  assert.equal(await envValue.inputValue(), '本地 明文值')
+  await envRow.locator('.sd-config-env-toggle').click()
+  await page.waitForFunction(() => document.querySelector('.sd-config-env-value')?.getAttribute('type') === 'password')
+  await page.evaluate(() => { const body = document.querySelector('.sd-config-modal .sd-modal-body'); if (body) body.scrollTop = body.scrollHeight })
+  await take('preview-config-env-masked')
+  await page.click('.sd-config-save')
+  await page.waitForSelector('.sd-config-modal', { state: 'detached' })
+  await page.waitForFunction(() => document.querySelector('.sd-detail-name')?.textContent === 'Catalog Local')
+  assert.equal(await page.locator('.sd-service').count(), 14)
+  assert.equal(await page.evaluate(() => Object.keys(window.__preview.clones).length), 1)
+  assert.ok(!(await page.locator('body').innerText()).includes('本地 明文值'), 'saved env values are not echoed in the catalog UI')
+  assert.ok(await page.locator('.sd-command-config-actions .sd-config-edit').isVisible())
+  await page.click('.sd-command-config-actions .sd-config-copy')
+  await page.waitForSelector('.sd-config-modal .sd-config-name')
+  assert.equal(await page.locator('.sd-config-name').inputValue(), 'Catalog Local 副本')
+  assert.equal(await page.locator('.sd-config-profiles').inputValue(), 'dev,local')
+  assert.equal(await page.locator('.sd-config-jvm').inputValue(), '-Dpreview.sys="本地 系统 值"')
+  assert.ok((await page.locator('.sd-config-args').inputValue()).includes('--app.message="你好 世界"'))
+  assert.equal(await page.locator('.sd-config-env-key').inputValue(), 'APP_MODE')
+  assert.equal(await page.locator('.sd-config-env-value').inputValue(), '本地 明文值')
+  assert.equal(await page.locator('.sd-config-env-value').getAttribute('type'), 'password')
+  assert.equal(await page.locator('.sd-config-delete').count(), 0, 'copying a saved clone must not offer delete for its source')
+  assert.equal(await page.locator('.sd-config-reset').count(), 0, 'copying a saved clone must not offer reset for its source')
+  await take('preview-config-copy-from-clone')
+  await page.click('.sd-config-cancel')
+  await page.waitForSelector('.sd-config-modal', { state: 'detached' })
+  const cloneId = await page.evaluate(() => Object.keys(window.__preview.clones)[0])
+  const editRequests = await page.evaluate(() => {
+    window.__preview.configRequests.length = 0
+    return window.__preview.configRequests.length
+  })
+  assert.equal(editRequests, 0)
+  await page.evaluate((id) => window.__previewSetState(id, 'running'), cloneId)
+  await page.click('.sd-command-config-actions .sd-config-edit')
+  await page.waitForSelector('.sd-config-modal .sd-config-name')
+  const requests = await page.evaluate(() => window.__preview.configRequests.slice())
+  assert.equal(requests.length, 1, 'opening edit fetches only the selected configuration')
+  assert.equal(requests[0].action, 'configGet')
+  assert.equal(requests[0].serviceId, cloneId)
+  assert.equal(await page.locator('.sd-config-name').inputValue(), 'Catalog Local')
+  assert.equal(await page.locator('.sd-config-profiles').inputValue(), 'dev,local')
+  assert.equal(await page.locator('.sd-config-jvm').inputValue(), '-Dpreview.sys="本地 系统 值"')
+  assert.ok((await page.locator('.sd-config-modal').innerText()).includes('当前进程不会受保存影响；下次启动或重启时生效。'))
+  assert.equal(await page.locator('.sd-config-delete').isDisabled(), true, 'an active clone cannot be deleted')
+  assert.equal(await page.locator('.sd-config-env-value').getAttribute('type'), 'password')
+  await page.evaluate(() => { const body = document.querySelector('.sd-config-modal .sd-modal-body'); if (body) body.scrollTop = 0 })
+  const editGeometry = await configModalGeometry(page)
+  assertModalAboveComposer(editGeometry, 'edit dialog')
+  await take('preview-config-edit-running')
+  await page.fill('.sd-config-name', 'Catalog Local Edited')
+  await page.fill('.sd-config-args', '--server.port=0\n--app.message="你好 世界"\n--app.label="编辑 后"')
+  await page.click('.sd-config-save')
+  await page.waitForSelector('.sd-config-modal', { state: 'detached' })
+  await page.waitForFunction(() => document.querySelector('.sd-detail-name')?.textContent === 'Catalog Local Edited')
+  assert.equal(await page.evaluate((id) => window.__preview.clones[id].fields.jvmOptions, cloneId), '-Dpreview.sys="本地 系统 值"')
+  assert.ok((await page.evaluate((id) => window.__preview.clones[id].fields.programArgs, cloneId)).includes('--app.label="编辑 后"'))
+
+  await page.evaluate((id) => window.__previewSetState(id, 'stopped'), cloneId)
+  await page.click('.sd-command-config-actions .sd-config-edit')
+  await page.waitForFunction(() => document.querySelector('.sd-config-delete') && !document.querySelector('.sd-config-delete').disabled)
+  await page.click('.sd-config-delete')
+  await page.waitForSelector('.sd-confirm-backdrop .sd-confirm-accept')
+  await take('preview-config-delete-confirm')
+  await page.click('.sd-confirm-cancel')
+  await page.waitForSelector('.sd-confirm-backdrop', { state: 'detached' })
+  assert.ok(await page.locator('.sd-config-modal').isVisible(), 'cancelling the confirm returns to the edit dialog')
+  assert.equal(await page.evaluate(() => Object.keys(window.__preview.clones).length), 1)
+  await page.click('.sd-config-delete')
+  await page.waitForSelector('.sd-confirm-backdrop .sd-confirm-accept')
+  await page.click('.sd-confirm-accept')
+  await page.waitForSelector('.sd-config-modal', { state: 'detached' })
+  await page.waitForFunction(() => document.querySelectorAll('.sd-service').length === 13)
+  await page.waitForFunction(() => document.querySelector('.sd-detail-name')?.textContent === 'CatalogApplication')
+  assert.equal(await page.evaluate(() => Object.keys(window.__preview.clones).length), 0)
+
+  await page.locator('.sd-service').filter({ hasText: 'LegacyApplication' }).click()
+  await page.waitForFunction(() => document.querySelector('.sd-detail-name')?.textContent === 'LegacyApplication')
+  await page.click('.sd-command-config-actions .sd-config-edit')
+  await page.waitForSelector('.sd-config-modal .sd-config-name')
+  assert.equal(await page.locator('.sd-config-profiles').isDisabled(), true)
+  assert.equal(await page.locator('.sd-config-jvm').isDisabled(), true)
+  const warningText = await page.locator('.sd-config-help-warn').allInnerTexts()
+  assert.ok(warningText.some((text) => text.includes('仅 Spring Boot')))
+  assert.ok(warningText.some((text) => text.includes('Maven exec:java')))
+  await page.evaluate(() => { const body = document.querySelector('.sd-config-modal .sd-modal-body'); if (body) body.scrollTop = 0 })
+  await take('preview-config-unsupported-options')
+  await page.click('.sd-config-cancel')
+  await page.waitForSelector('.sd-config-modal', { state: 'detached' })
+  await page.locator('.sd-service').first().click()
+  await page.waitForFunction(() => document.querySelector('.sd-detail-name')?.textContent === 'CatalogApplication')
+  await page.waitForFunction(() => document.querySelectorAll('.sd-log-line').length >= 400)
+  await waitForBottom(page)
+  const metrics = await collectMetrics(page)
+  return { screenshots, metrics }
+}
+
+async function runNarrowConfigFlow(page) {
+  const screenshots = []
+  const take = async (name) => screenshots.push(await capture(page, name))
+  await page.locator('.sd-service-row').first().hover()
+  await page.locator('.sd-service-row').first().locator('.sd-service-config-copy').click()
+  await page.waitForSelector('.sd-config-modal .sd-config-name')
+  await page.fill('.sd-config-name', 'Catalog Narrow')
+  const geometry = await configModalGeometry(page)
+  assertModalAboveComposer(geometry, 'narrow copy dialog')
+  assert.ok(geometry.body.scrollHeight > geometry.body.clientHeight, 'the narrow dialog body scrolls independently')
+  assert.ok(geometry.name && geometry.name.top >= geometry.body.top - 1, 'the name field is visible on the first screen')
+  await take('preview-640x744-config-dialog')
+  await page.click('.sd-config-save')
+  await page.waitForSelector('.sd-config-modal', { state: 'detached' })
+  await page.waitForFunction(() => document.querySelector('.sd-detail-name')?.textContent === 'Catalog Narrow')
+  assert.equal(await page.locator('.sd-service').count(), 14)
+  await page.click('.sd-command-config-actions .sd-config-edit')
+  await page.waitForSelector('.sd-config-modal .sd-config-name')
+  await page.click('.sd-config-cancel')
+  await page.waitForSelector('.sd-config-modal', { state: 'detached' })
+  assert.equal(await page.locator('.sd-detail-name').innerText(), 'Catalog Narrow')
+  assert.equal(await page.locator('.sd-service').count(), 14)
+  await page.locator('.sd-service').first().click()
+  await page.waitForFunction(() => document.querySelector('.sd-detail-name')?.textContent === 'CatalogApplication')
+  await page.waitForFunction(() => document.querySelectorAll('.sd-log-line').length >= 400)
+  await waitForBottom(page)
+  const metrics = await collectMetrics(page)
+  return { screenshots, metrics }
+}
+
 export async function runPreviewSuite(dependencies) {
   await fs.mkdir(screenshotRoot, { recursive: true })
   const browser = await dependencies.playwright.chromium.launch({
@@ -667,6 +1041,41 @@ export async function runPreviewSuite(dependencies) {
         assert.deepEqual(errors, [], `${scenario.name}: browser errors`)
       } catch (error) {
         await page.screenshot({ path: path.join(screenshotRoot, scenario.name + '-failure.png') }).catch(() => {})
+        throw error
+      } finally {
+        await context.close()
+      }
+    }
+    const configFlows = [
+      { name: 'preview-1000x744-dark-ansi-config-flow', mode: 'ansi', theme: 'dark', width: 1000, height: 744, run: runConfigFlow },
+      { name: 'preview-640x744-dark-ansi-config-dialog', mode: 'ansi', theme: 'dark', width: 640, height: 744, run: runNarrowConfigFlow },
+    ]
+    for (const flow of configFlows) {
+      const { context, page, errors } = await openScenario(browser, dependencies, flow)
+      try {
+        await page.waitForFunction(() => document.querySelectorAll('.sd-service').length === 13, { timeout: 15000 })
+        await page.waitForFunction(() => document.querySelectorAll('.sd-log-line').length >= 400, { timeout: 15000 })
+        await waitForBottom(page)
+        const result = await flow.run(page)
+        screenshots.push(...result.screenshots)
+        assert.deepEqual(errors, [], `${flow.name}: browser errors`)
+        checks.push({
+          name: flow.name,
+          mode: flow.mode,
+          theme: flow.theme,
+          viewport: `${flow.width}x${flow.height}`,
+          services: result.metrics.serviceCount,
+          logLines: result.metrics.logLineCount,
+          logHeight: result.metrics.log.clientHeight,
+          treeHeight: result.metrics.tree.clientHeight,
+          viewAreaScrollHeight: result.metrics.viewAreaScrollHeight,
+          viewAreaClientHeight: result.metrics.viewAreaClientHeight,
+          composerTop: result.metrics.composerRect.top,
+          consoleBottom: result.metrics.logRect.bottom,
+          sidebarWidth: result.metrics.sidebarRect.width,
+        })
+      } catch (error) {
+        await page.screenshot({ path: path.join(screenshotRoot, flow.name + '-failure.png') }).catch(() => {})
         throw error
       } finally {
         await context.close()

@@ -87,6 +87,62 @@ window.__ModuleLoader__.load({
       hideGroup: '折叠 {group}',
       showGroup: '展开 {group}',
       errorFallback: '操作失败。',
+      configCopy: '复制配置',
+      configEdit: '编辑配置',
+      configCopyShort: '复制',
+      configEditShort: '编辑',
+      configDelete: '删除配置',
+      configReset: '重置为扫描默认',
+      configCopyTitle: '复制运行配置',
+      configEditTitle: '编辑运行配置',
+      configSource: '来源：{name}',
+      configName: '名称',
+      configNamePlaceholder: '例如：本地调试',
+      configMainClass: '主类（只读）',
+      configModule: '模块（只读）',
+      configProfiles: 'Spring Active Profiles',
+      configProfilesHint: '逗号分隔多个 profile，如 dev,local；仅 Spring Boot 支持。',
+      configJvmOptions: 'JVM 选项',
+      configJvmHint: '每行一个参数；含空格/中文的值用双引号，如 -Dapp.greeting="你好 世界"。不经过 shell；Maven 下同时含单双引号的参数无法传递。',
+      configProgramArgs: '程序参数',
+      configProgramHint: '每行一个参数，如 --server.port=8081；含空格的值用双引号。不经过 shell。',
+      configEnv: '环境变量',
+      configEnvHint: '本机明文保存，不写入项目。插件不主动回显变量值，应用自身可能输出。不可覆盖 PATH、JAVA_HOME、MAVEN_OPTS、DSH_*。',
+      configEnvKey: '键',
+      configEnvValue: '值',
+      configEnvKeyPlaceholder: 'APP_MODE',
+      configEnvValuePlaceholder: 'local',
+      configEnvShow: '显示',
+      configEnvHide: '隐藏',
+      configAddEnv: '添加变量',
+      configRemoveEnv: '删除变量',
+      configSavedLocally: '保存在本机用户数据目录，不写入业务仓库。',
+      configCopyNote: '预填自「{name}」，保存后成为独立配置。',
+      configEditNote: '仅修改当前配置，不改变扫描到的主类、模块或启动目标。',
+      configUnsupportedOption: '当前启动类型不支持该选项。',
+      configNoteProfilesSpringBootOnly: '仅 Spring Boot 配置支持 Spring Active Profiles。',
+      configNoteJvmMavenExecUnsupported: 'Maven exec:java 运行在 Maven 自己的 JVM 中，不能单独设置目标 JVM 选项。',
+      configSave: '保存配置',
+      configSaving: '保存中…',
+      configCancel: '取消',
+      configClose: '关闭',
+      configLoading: '正在读取当前配置…',
+      configInvalid: '本地配置未通过校验，请编辑修正或重置。',
+      configSourceMissing: '来源 Java 启动项已不在扫描结果中。本地配置与旧进程会保留；不能启动或重启，可停止、编辑或删除。',
+      configNextStartNote: '当前进程不会受保存影响；下次启动或重启时生效。',
+      configActiveDelete: '运行中或启动中不能删除，请先停止。',
+      configDeleteConfirmTitle: '删除运行配置？',
+      configDeleteConfirmBody: '将删除本地保存的「{name}」。此操作不可撤销。',
+      configDeleteConfirm: '确认删除',
+      configResetConfirmTitle: '重置为扫描默认？',
+      configResetConfirmBody: '将清除「{name}」的名称和所有参数覆盖，恢复扫描默认配置。',
+      configResetConfirm: '确认重置',
+      configDeleting: '删除中…',
+      configResetting: '重置中…',
+      configKindDefault: '默认',
+      configKindClone: '副本',
+      configCustomized: '已自定义',
+      configNoEnv: '没有环境变量',
       'error.NETWORK': '无法连接 Host，请检查 DSH 是否仍在运行。',
       'error.SESSION_NOT_LIVE': '当前会话未在 Host 中保持打开，请重新打开后再使用服务。',
       'error.WORKSPACE_NOT_ASSOCIATED': '当前会话没有关联已注册的工作区。',
@@ -103,6 +159,24 @@ window.__ModuleLoader__.load({
       'error.UNSUPPORTED_MEDIA_TYPE': '请求格式不受支持。',
       'error.REQUEST_TOO_LARGE': '请求过大。',
       'error.VALIDATION_ERROR': '请求无效。',
+      'error.CONFIG_INVALID': 'Java 运行配置无效。',
+      'error.CONFIG_NOT_FOUND': '运行配置已不存在，请刷新列表。',
+      'error.CONFIG_UNSUPPORTED': '只有 Java / Spring Boot 服务支持运行配置。',
+      'error.CONFIG_SOURCE_UNAVAILABLE': '来源 Java 启动项或模块已不存在，不能启动、复制或重启。',
+      'error.CONFIG_STORED_INVALID': '本地保存的配置未通过校验，请编辑修正或重置后重试。',
+      'error.CONFIG_DEFAULT_IMMUTABLE': '扫描默认项不能删除，可编辑或重置。',
+      'error.CONFIG_ACTIVE': '运行中或启动中的配置不能删除，请先停止。',
+      'error.CONFIG_NAME_INVALID': '配置名称不能为空，最多 80 个字符。',
+      'error.CONFIG_NAME_DUPLICATE': '同一主类下已存在同名配置，请修改名称。',
+      'error.CONFIG_PROFILE_INVALID': 'Spring Profile 无效：请用逗号分隔，仅用字母、数字、点、下划线和连字符。',
+      'error.CONFIG_ARG_INVALID': 'JVM 选项或程序参数格式无效，请检查引号和长度。',
+      'error.CONFIG_JVM_OPTION_UNSUPPORTED': '该 JVM 选项不在安全允许范围内（禁止 agent、classpath/module path、OnError 等）。',
+      'error.CONFIG_OPTION_UNSUPPORTED': '当前 Java 启动类型不支持该选项。',
+      'error.CONFIG_ARG_QUOTE_UNSUPPORTED': 'Maven 参数同时包含单引号和双引号，无法无损传递，请改写后再保存。',
+      'error.CONFIG_ENV_INVALID': '环境变量格式无效；请填写合法键名和值。',
+      'error.CONFIG_ENV_RESERVED': '不能覆盖执行器环境变量（PATH、JAVA_HOME、MAVEN_OPTS、DSH_* 等）。',
+      'error.CONFIG_ENV_DUPLICATE': '环境变量名重复。',
+      'error.CONFIG_STORE_CORRUPT': '本地 Java 配置存储文件损坏，未加载任何配置。',
     }
 
     const en = {
@@ -172,6 +246,62 @@ window.__ModuleLoader__.load({
       hideGroup: 'Collapse {group}',
       showGroup: 'Expand {group}',
       errorFallback: 'The operation failed.',
+      configCopy: 'Copy configuration',
+      configEdit: 'Edit configuration',
+      configCopyShort: 'Copy',
+      configEditShort: 'Edit',
+      configDelete: 'Delete configuration',
+      configReset: 'Reset to scanned defaults',
+      configCopyTitle: 'Copy run configuration',
+      configEditTitle: 'Edit run configuration',
+      configSource: 'Source: {name}',
+      configName: 'Name',
+      configNamePlaceholder: 'For example: Local debug',
+      configMainClass: 'Main class (read-only)',
+      configModule: 'Module (read-only)',
+      configProfiles: 'Spring Active Profiles',
+      configProfilesHint: 'Comma-separated profiles, for example dev,local. Spring Boot only.',
+      configJvmOptions: 'JVM options',
+      configJvmHint: 'One option per line; quote values with spaces/CJK, for example -Dapp.greeting="hello world". No shell. Maven arguments containing both quote characters cannot be passed.',
+      configProgramArgs: 'Program arguments',
+      configProgramHint: 'One argument per line, for example --server.port=8081; quote values with spaces. No shell.',
+      configEnv: 'Environment variables',
+      configEnvHint: 'Saved in plaintext on this machine, not in the project. The plugin does not echo values, but the app itself may print them. PATH, JAVA_HOME, MAVEN_OPTS, and DSH_* cannot be overridden.',
+      configEnvKey: 'Key',
+      configEnvValue: 'Value',
+      configEnvKeyPlaceholder: 'APP_MODE',
+      configEnvValuePlaceholder: 'local',
+      configEnvShow: 'Show',
+      configEnvHide: 'Hide',
+      configAddEnv: 'Add variable',
+      configRemoveEnv: 'Remove variable',
+      configSavedLocally: 'Saved in the local user data directory, never in the business repository.',
+      configCopyNote: 'Prefilled from “{name}”. Save it as an independent configuration.',
+      configEditNote: 'Only this configuration changes; the scanned target stays unchanged.',
+      configUnsupportedOption: 'This launch type does not support that option.',
+      configNoteProfilesSpringBootOnly: 'Only Spring Boot configurations support Spring Active Profiles.',
+      configNoteJvmMavenExecUnsupported: 'Maven exec:java runs in Maven\'s own JVM, so target JVM options cannot be set separately.',
+      configSave: 'Save configuration',
+      configSaving: 'Saving…',
+      configCancel: 'Cancel',
+      configClose: 'Close',
+      configLoading: 'Loading the current configuration…',
+      configInvalid: 'The saved local configuration failed validation. Edit or reset it.',
+      configSourceMissing: 'The source Java entry is no longer in the scan. The local configuration and any old process are retained; start and restart are disabled, but stop, edit, and delete remain available.',
+      configNextStartNote: 'The current process is unaffected by this save; changes take effect on the next start or restart.',
+      configActiveDelete: 'A running or starting configuration cannot be deleted. Stop it first.',
+      configDeleteConfirmTitle: 'Delete run configuration?',
+      configDeleteConfirmBody: 'This deletes the locally saved “{name}”. The action cannot be undone.',
+      configDeleteConfirm: 'Delete',
+      configResetConfirmTitle: 'Reset to scanned defaults?',
+      configResetConfirmBody: 'This clears the name and all option overrides for “{name}” and restores the scanned defaults.',
+      configResetConfirm: 'Reset',
+      configDeleting: 'Deleting…',
+      configResetting: 'Resetting…',
+      configKindDefault: 'Default',
+      configKindClone: 'Copy',
+      configCustomized: 'Customized',
+      configNoEnv: 'No environment variables',
       'error.NETWORK': 'Cannot reach the Host. Check that DSH is still running.',
       'error.SESSION_NOT_LIVE': 'This Session is not live on the Host. Open it again before using Services.',
       'error.WORKSPACE_NOT_ASSOCIATED': 'This Session has no registered workspace.',
@@ -188,6 +318,24 @@ window.__ModuleLoader__.load({
       'error.UNSUPPORTED_MEDIA_TYPE': 'Unsupported request format.',
       'error.REQUEST_TOO_LARGE': 'The request is too large.',
       'error.VALIDATION_ERROR': 'The request is invalid.',
+      'error.CONFIG_INVALID': 'The Java run configuration is invalid.',
+      'error.CONFIG_NOT_FOUND': 'The run configuration no longer exists. Refresh the list.',
+      'error.CONFIG_UNSUPPORTED': 'Only Java and Spring Boot services support Java run configurations.',
+      'error.CONFIG_SOURCE_UNAVAILABLE': 'The Java source or module is gone. This saved configuration cannot be started, copied, or restarted.',
+      'error.CONFIG_STORED_INVALID': 'The saved local configuration failed validation. Edit or reset it before starting again.',
+      'error.CONFIG_DEFAULT_IMMUTABLE': 'A scanned default configuration cannot be deleted. Edit or reset it instead.',
+      'error.CONFIG_ACTIVE': 'A running or starting configuration cannot be deleted. Stop it first.',
+      'error.CONFIG_NAME_INVALID': 'The configuration name must not be empty and may contain at most 80 characters.',
+      'error.CONFIG_NAME_DUPLICATE': 'A configuration with this name already exists for the same main class. Choose another name.',
+      'error.CONFIG_PROFILE_INVALID': 'Invalid Spring Profile: use comma-separated letters, digits, dots, underscores, and hyphens.',
+      'error.CONFIG_ARG_INVALID': 'JVM options or program arguments are malformed. Check quotes and lengths.',
+      'error.CONFIG_JVM_OPTION_UNSUPPORTED': 'That JVM option is not in the safe allow list (agents, classpath/module path, OnError, and similar options are rejected).',
+      'error.CONFIG_OPTION_UNSUPPORTED': 'This Java launch type does not support that option.',
+      'error.CONFIG_ARG_QUOTE_UNSUPPORTED': 'A Maven argument containing both quote characters cannot be passed losslessly. Rewrite it before saving.',
+      'error.CONFIG_ENV_INVALID': 'The environment-variable format is invalid; use a valid key and value.',
+      'error.CONFIG_ENV_RESERVED': 'Executor variables such as PATH, JAVA_HOME, MAVEN_OPTS, and DSH_* cannot be overridden.',
+      'error.CONFIG_ENV_DUPLICATE': 'An environment-variable key is duplicated.',
+      'error.CONFIG_STORE_CORRUPT': 'The local Java configuration store is corrupt and was not loaded.',
     }
 
     const hintKeys = {
@@ -202,6 +350,7 @@ window.__ModuleLoader__.load({
 
     const CSS = `
 .sd-root { --sd-text: var(--dsw-alias-label-primary, CanvasText); --sd-muted: var(--dsw-alias-label-secondary, GrayText); --sd-canvas: var(--dsw-alias-bg-base, Canvas); --sd-surface: var(--dsw-alias-bg-layer-1, color-mix(in srgb, Canvas 94%, CanvasText)); --sd-surface-2: var(--dsw-alias-bg-layer-2, color-mix(in srgb, Canvas 88%, CanvasText)); --sd-border: var(--dsw-alias-border-l1, color-mix(in srgb, CanvasText 22%, Canvas)); --sd-border-strong: var(--dsw-alias-border-l2, color-mix(in srgb, CanvasText 34%, Canvas)); --sd-brand: var(--dsw-alias-brand-primary, AccentColor); --sd-error: var(--dsw-alias-state-error-primary, #e5484d); --sd-success: var(--dsw-alias-state-success-primary, #2e9d57); --sd-warn: var(--dsw-alias-state-warn-primary, #c18400); --sd-ansi-black: color-mix(in srgb, var(--sd-muted) 72%, var(--sd-canvas)); --sd-ansi-red: var(--sd-error); --sd-ansi-green: var(--sd-success); --sd-ansi-yellow: var(--sd-warn); --sd-ansi-blue: var(--sd-brand); --sd-ansi-magenta: color-mix(in srgb, var(--sd-brand) 55%, var(--sd-error)); --sd-ansi-cyan: color-mix(in srgb, var(--sd-brand) 55%, var(--sd-success)); --sd-ansi-white: var(--sd-text); --sd-ansi-bright-black: var(--sd-muted); --sd-ansi-bright-red: color-mix(in srgb, var(--sd-ansi-red) 72%, var(--sd-text)); --sd-ansi-bright-green: color-mix(in srgb, var(--sd-ansi-green) 72%, var(--sd-text)); --sd-ansi-bright-yellow: color-mix(in srgb, var(--sd-ansi-yellow) 72%, var(--sd-text)); --sd-ansi-bright-blue: color-mix(in srgb, var(--sd-ansi-blue) 72%, var(--sd-text)); --sd-ansi-bright-magenta: color-mix(in srgb, var(--sd-ansi-magenta) 72%, var(--sd-text)); --sd-ansi-bright-cyan: color-mix(in srgb, var(--sd-ansi-cyan) 72%, var(--sd-text)); --sd-ansi-bright-white: var(--sd-text); container-type: inline-size; container-name: sd-root; height: 100%; width: 100%; min-height: 0; box-sizing: border-box; overflow: hidden; padding-bottom: calc(var(--dsh-composer-height, 152px) + 8px); color: var(--sd-text); background: var(--sd-canvas); font-size: 13px; line-height: 1.45; }
+.sd-root { position: relative; }
 .sd-root * { box-sizing: border-box; }
 .sd-shell { display: grid; grid-template-columns: minmax(180px, var(--sd-left-width, 292px)) 7px minmax(0, 1fr); height: 100%; min-height: 0; color: var(--sd-text); }
 .sd-sidebar { display: flex; flex-direction: column; min-width: 0; min-height: 0; padding: 10px 2px 0 10px; }
@@ -335,6 +484,10 @@ window.__ModuleLoader__.load({
 .sd-inline-note { font-size: 9.5px; }
 .sd-alert { margin: 5px 0 0; padding: 5px 7px; border-radius: 6px; font-size: 10.5px; line-height: 1.4; }
 .sd-command { margin: 5px 0 0; padding: 0; border-radius: 6px; }
+.sd-command-row { display: flex; align-items: center; gap: 4px; padding-right: 4px; }
+.sd-command-row .sd-command-toggle { flex: 1 1 auto; width: auto; min-width: 0; }
+.sd-command-config-actions { flex: none; display: flex; align-items: center; gap: 3px; }
+.sd-command-config-actions .sd-config-action { min-height: 22px; padding: 0 5px; font-size: 9.5px; }
 .sd-command-toggle { appearance: none; border: 0; background: transparent; color: var(--sd-muted); display: flex; align-items: center; gap: 5px; width: 100%; padding: 3px 8px; font: inherit; font-size: 10.5px; font-weight: 600; cursor: pointer; text-align: left; }
 .sd-command-toggle:hover { color: var(--sd-text); }
 .sd-command-toggle-label { flex: 1 1 auto; min-width: 0; }
@@ -372,6 +525,51 @@ window.__ModuleLoader__.load({
 .sd-log-logger { color: var(--sd-warn); }
 .sd-log-stack { color: color-mix(in srgb, var(--sd-error) 82%, var(--sd-muted)); }
 .sd-log-truncated { color: var(--sd-warn); font-weight: 650; }
+.sd-service-row { position: relative; display: block; }
+.sd-service-config-actions { position: absolute; z-index: 1; right: 2px; top: 50%; transform: translateY(-50%); display: flex; align-items: center; gap: 1px; padding: 1px; border: 1px solid var(--sd-border); border-radius: 5px; background: var(--sd-surface); opacity: 0; pointer-events: none; transition: opacity 120ms ease; }
+.sd-service-row:hover .sd-service-config-actions, .sd-service-row:focus-within .sd-service-config-actions { opacity: 1; pointer-events: auto; }
+.sd-service-config-button { appearance: none; border: 1px solid transparent; border-radius: 4px; background: transparent; color: var(--sd-muted); padding: 0 4px; min-height: 23px; font: inherit; font-size: 9.5px; line-height: 1.1; white-space: nowrap; cursor: pointer; }
+.sd-service-config-button:hover:not(:disabled) { color: var(--sd-text); background: var(--sd-surface-2); }
+.sd-service-config-button:disabled { opacity: 0.4; cursor: default; }
+.sd-config-badge { display: inline-flex; align-items: center; border: 1px solid var(--sd-border); border-radius: 999px; padding: 0 5px; color: var(--sd-muted); font-size: 9px; line-height: 1.55; white-space: nowrap; }
+.sd-config-badge-clone { border-color: color-mix(in srgb, var(--sd-brand) 35%, transparent); color: var(--sd-brand); }
+.sd-config-action { appearance: none; border: 1px solid var(--sd-border); border-radius: 5px; background: transparent; color: var(--sd-muted); min-height: 22px; padding: 0 6px; font: inherit; font-size: 10px; cursor: pointer; }
+.sd-config-action:hover:not(:disabled) { color: var(--sd-text); background: var(--sd-surface-2); }
+.sd-config-action:disabled { opacity: 0.45; cursor: default; }
+.sd-modal-backdrop { position: absolute; inset: 0; z-index: 30; display: flex; align-items: center; justify-content: center; padding: 8px 8px calc(var(--dsh-composer-height, 152px) + 8px); background: color-mix(in srgb, var(--sd-canvas) 68%, transparent); }
+.sd-confirm-backdrop { z-index: 40; }
+.sd-modal { width: min(560px, 100%); max-height: 100%; min-height: 0; display: flex; flex-direction: column; overflow: hidden; border: 1px solid var(--sd-border-strong); border-radius: 10px; background: var(--sd-surface); color: var(--sd-text); box-shadow: 0 16px 48px rgba(0, 0, 0, 0.45); }
+.sd-modal-confirm { width: min(380px, 100%); }
+.sd-modal-head { flex: none; display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; padding: 9px 12px 7px; border-bottom: 1px solid var(--sd-border); }
+.sd-modal-heading { min-width: 0; }
+.sd-modal-title { margin: 0; font-size: 13px; font-weight: 650; line-height: 1.35; }
+.sd-modal-subtitle { margin-top: 2px; color: var(--sd-muted); font-size: 9.5px; line-height: 1.35; overflow-wrap: anywhere; }
+.sd-modal-close { appearance: none; border: 0; border-radius: 6px; background: transparent; color: var(--sd-muted); width: 25px; height: 25px; flex: none; cursor: pointer; font: inherit; font-size: 16px; line-height: 1; }
+.sd-modal-close:hover:not(:disabled) { color: var(--sd-text); background: var(--sd-surface-2); }
+.sd-modal-body { flex: 1 1 auto; min-height: 0; overflow: auto; padding: 8px 12px 4px; display: flex; flex-direction: column; gap: 8px; }
+.sd-modal-foot { flex: none; display: flex; align-items: center; justify-content: space-between; gap: 6px; flex-wrap: wrap; padding: 7px 12px 9px; border-top: 1px solid var(--sd-border); }
+.sd-modal-foot-right { display: flex; align-items: center; gap: 4px; margin-left: auto; }
+.sd-modal-loading { display: flex; align-items: center; gap: 8px; padding: 14px 2px; color: var(--sd-muted); font-size: 11px; }
+.sd-modal-error { margin: 0; color: var(--sd-error); font-size: 10px; line-height: 1.45; overflow-wrap: anywhere; }
+.sd-modal-note { margin: 0; color: var(--sd-muted); font-size: 9.5px; line-height: 1.4; overflow-wrap: anywhere; }
+.sd-modal-note-warn { color: var(--sd-warn); }
+.sd-config-field { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+.sd-config-label { color: var(--sd-text); font-size: 10px; font-weight: 600; line-height: 1.35; }
+.sd-config-readonly { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 2px 9px; margin: 0; padding: 6px 8px; border-radius: 6px; background: var(--sd-surface-2); }
+.sd-config-readonly dt { color: var(--sd-muted); font-size: 9.5px; }
+.sd-config-readonly dd { margin: 0; min-width: 0; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 10px; overflow-wrap: anywhere; }
+.sd-config-input, .sd-config-textarea { width: 100%; border: 1px solid var(--sd-border-strong); border-radius: 6px; background: var(--sd-canvas); color: var(--sd-text); font: inherit; font-size: 11px; line-height: 1.4; padding: 4px 7px; }
+.sd-config-textarea { resize: vertical; min-height: 42px; max-height: 112px; white-space: pre; overflow: auto; }
+.sd-config-input:disabled, .sd-config-textarea:disabled { opacity: 0.55; cursor: not-allowed; }
+.sd-config-help { margin: 0; color: var(--sd-muted); font-size: 9.5px; line-height: 1.42; overflow-wrap: anywhere; }
+.sd-config-help-warn { color: var(--sd-warn); }
+.sd-config-env-row { display: grid; grid-template-columns: minmax(74px, 0.36fr) minmax(0, 1fr) auto auto; gap: 4px; align-items: center; }
+.sd-config-env-row + .sd-config-env-row { margin-top: 3px; }
+.sd-config-env-toggle { min-width: 30px; padding: 0 4px; }
+.sd-config-remove { appearance: none; border: 1px solid var(--sd-border); border-radius: 5px; background: transparent; color: var(--sd-muted); width: 24px; height: 24px; cursor: pointer; font: inherit; line-height: 1; }
+.sd-config-remove:hover:not(:disabled) { color: var(--sd-error); background: var(--sd-surface-2); }
+.sd-btn-danger { color: var(--sd-error); border-color: color-mix(in srgb, var(--sd-error) 40%, transparent); }
+.sd-btn-danger:hover:not(:disabled) { background: color-mix(in srgb, var(--sd-error) 12%, transparent); }
 @media (max-width: 640px) {
   .sd-shell { grid-template-columns: minmax(148px, 42%) minmax(0, 1fr); }
   .sd-resizer { display: none; }
@@ -784,10 +982,15 @@ window.__ModuleLoader__.load({
       const [dragging, setDragging] = useState(false)
       const [commandOpen, setCommandOpen] = useState(false)
       const [wrapLines, setWrapLines] = useState(true)
+      const [configDialog, setConfigDialog] = useState(null)
+      const [confirmDialog, setConfirmDialog] = useState(null)
       const rootRef = useRef(null)
       const treeRef = useRef(null)
       const logViewportRef = useRef(null)
       const resizeStartRef = useRef(null)
+      const configRequestSeqRef = useRef(0)
+      const pendingSelectRef = useRef(null)
+      const configNameRef = useRef(null)
       const reactId = useId()
       const sidebarId = 'sd-sidebar-' + String(reactId || 'main').replace(/[^A-Za-z0-9_-]/g, '')
       const catalogReady = Boolean(catalog)
@@ -803,6 +1006,11 @@ window.__ModuleLoader__.load({
             setCatalog(data)
             setStates(data.states || {})
             setSelectedId((previous) => {
+              const pending = pendingSelectRef.current
+              if (pending) {
+                pendingSelectRef.current = null
+                if (data.services.some((service) => service.id === pending)) return pending
+              }
               if (previous && data.services.some((service) => service.id === previous)) return previous
               return data.services[0] ? data.services[0].id : null
             })
@@ -972,6 +1180,26 @@ window.__ModuleLoader__.load({
         }
       }, [width])
 
+      useEffect(() => {
+        if (!configDialog || configDialog.loading || !configDialog.fields) return
+        const input = configNameRef.current
+        if (input && typeof input.focus === 'function') input.focus()
+      }, [configDialog?.token, configDialog?.loading])
+
+      useEffect(() => {
+        if (!configDialog && !confirmDialog) return undefined
+        const onKey = (event) => {
+          if (event.key !== 'Escape') return
+          if (confirmDialog) {
+            if (!confirmDialog.busy) setConfirmDialog(null)
+          } else if (configDialog && !configDialog.saving) {
+            setConfigDialog(null)
+          }
+        }
+        window.addEventListener('keydown', onKey)
+        return () => window.removeEventListener('keydown', onKey)
+      }, [configDialog, confirmDialog])
+
       const services = catalog ? catalog.services : []
       const groups = groupServices(services)
       const selected = services.find((service) => service.id === selectedId) || null
@@ -980,10 +1208,14 @@ window.__ModuleLoader__.load({
       const busy = Boolean(actionPending)
       const removed = Boolean(selected && selected.removed)
       const missing = selected && selected.missingTools && selected.missingTools.length > 0
+      const runConfig = selected && selected.runConfig ? selected.runConfig : null
+      const configUnavailable = Boolean(runConfig && (!runConfig.sourceAvailable || runConfig.invalid))
+      const canCopyConfig = Boolean(runConfig && runConfig.canCopy && !busy && !scanning)
+      const canEditConfig = Boolean(runConfig && runConfig.canEdit && !busy && !scanning)
       const selectedStatus = selectedState && selectedState.status ? selectedState.status : 'idle'
-      const canStart = Boolean(selected) && !busy && !removed && !selectedActive && !missing
+      const canStart = Boolean(selected) && !busy && !removed && !selectedActive && !missing && !configUnavailable
       const canStop = Boolean(selected) && !busy && selectedActive
-      const canRestart = Boolean(selected) && !busy && !removed && !missing && (selectedStatus === 'running' || selectedStatus === 'starting' || selectedStatus === 'exited' || selectedStatus === 'stopped')
+      const canRestart = Boolean(selected) && !busy && !removed && !missing && !configUnavailable && (selectedStatus === 'running' || selectedStatus === 'starting' || selectedStatus === 'exited' || selectedStatus === 'stopped')
       const visibleLogs = logOwnerId === selectedId ? logs : EMPTY_LOGS
       const visibleLogMeta = logOwnerId === selectedId ? logMeta : DEFAULT_LOG_META
       const visibleLogRows = useMemo(() => buildLogParts(visibleLogs), [visibleLogs, logOwnerId, selectedId])
@@ -1051,6 +1283,141 @@ window.__ModuleLoader__.load({
           setActionError({ serviceId, error })
         } finally {
           setActionPending(null)
+        }
+      }
+
+      function closeConfigDialog() {
+        if (configDialog && configDialog.saving) return
+        setConfigDialog(null)
+      }
+
+      async function openConfigDialog(mode, serviceId) {
+        const token = ++configRequestSeqRef.current
+        setConfigDialog({
+          token,
+          mode,
+          serviceId,
+          loading: true,
+          detail: null,
+          error: null,
+          fields: null,
+          saving: false,
+          saveError: null,
+        })
+        try {
+          const detail = await request({ action: 'configGet', sessionId, serviceId })
+          setConfigDialog((current) => {
+            if (!current || current.token !== token) return current
+            return {
+              ...current,
+              loading: false,
+              detail,
+              fields: {
+                name: mode === 'copy' ? detail.suggestedCopyName : detail.name,
+                profiles: detail.profiles || '',
+                jvmOptions: detail.jvmOptions || '',
+                programArgs: detail.programArgs || '',
+                env: (detail.env || []).map((entry) => ({ key: entry.key, value: entry.value, reveal: false })),
+              },
+              error: null,
+            }
+          })
+        } catch (error) {
+          setConfigDialog((current) => {
+            if (!current || current.token !== token) return current
+            return { ...current, loading: false, error }
+          })
+        }
+      }
+
+      function updateConfigField(field, value) {
+        setConfigDialog((current) => {
+          if (!current || !current.fields) return current
+          return { ...current, fields: { ...current.fields, [field]: value } }
+        })
+      }
+
+      function updateConfigEnv(index, field, value) {
+        setConfigDialog((current) => {
+          if (!current || !current.fields) return current
+          const env = current.fields.env.map((entry, entryIndex) => (
+            entryIndex === index ? { ...entry, [field]: value } : entry
+          ))
+          return { ...current, fields: { ...current.fields, env } }
+        })
+      }
+
+      function addConfigEnv() {
+        setConfigDialog((current) => {
+          if (!current || !current.fields) return current
+          return { ...current, fields: { ...current.fields, env: [...current.fields.env, { key: '', value: '', reveal: false }] } }
+        })
+      }
+
+      function removeConfigEnv(index) {
+        setConfigDialog((current) => {
+          if (!current || !current.fields) return current
+          return { ...current, fields: { ...current.fields, env: current.fields.env.filter((_, entryIndex) => entryIndex !== index) } }
+        })
+      }
+
+      async function saveConfigDialog() {
+        const dialog = configDialog
+        if (!dialog || dialog.loading || dialog.saving || !dialog.fields) return
+        const token = dialog.token
+        setConfigDialog((current) => current && current.token === token
+          ? { ...current, saving: true, saveError: null }
+          : current)
+        const capabilities = (dialog.detail && dialog.detail.capabilities) || {}
+        const payload = {
+          name: dialog.fields.name,
+          profiles: capabilities.profiles ? dialog.fields.profiles : '',
+          jvmOptions: capabilities.jvmOptions ? dialog.fields.jvmOptions : '',
+          programArgs: dialog.fields.programArgs,
+          env: dialog.fields.env.map((entry) => ({ key: entry.key, value: entry.value })),
+        }
+        try {
+          let result
+          if (dialog.mode === 'copy') {
+            result = await request({ action: 'configCreate', sessionId, sourceServiceId: dialog.serviceId, ...payload })
+            if (result && result.serviceId) pendingSelectRef.current = result.serviceId
+          } else {
+            result = await request({ action: 'configSave', sessionId, serviceId: dialog.serviceId, ...payload })
+          }
+          setConfigDialog(null)
+          refresh()
+        } catch (error) {
+          setConfigDialog((current) => {
+            if (!current || current.token !== token) return current
+            return { ...current, saving: false, saveError: error }
+          })
+        }
+      }
+
+      function openConfigConfirm(kind, serviceId, name) {
+        setConfirmDialog({ kind, serviceId, name, busy: false, error: null })
+      }
+
+      function closeConfigConfirm() {
+        if (confirmDialog && confirmDialog.busy) return
+        setConfirmDialog(null)
+      }
+
+      async function confirmConfigDestructive() {
+        const dialog = confirmDialog
+        if (!dialog || dialog.busy) return
+        setConfirmDialog((current) => current ? { ...current, busy: true, error: null } : current)
+        try {
+          if (dialog.kind === 'delete') {
+            await request({ action: 'configDelete', sessionId, serviceId: dialog.serviceId })
+          } else {
+            await request({ action: 'configReset', sessionId, serviceId: dialog.serviceId })
+          }
+          setConfirmDialog(null)
+          setConfigDialog(null)
+          refresh()
+        } catch (error) {
+          setConfirmDialog((current) => current ? { ...current, busy: false, error } : current)
         }
       }
 
@@ -1131,18 +1498,38 @@ window.__ModuleLoader__.load({
                   const state = states[service.id] || { status: 'idle' }
                   const tone = stateTone(state)
                   const isSelected = service.id === selectedId
-                  return h('button', {
-                    key: service.id,
-                    type: 'button',
-                    className: 'sd-service' + (isSelected ? ' sd-service-selected' : ''),
-                    onClick: () => selectService(service.id),
-                    'aria-current': isSelected ? 'true' : undefined,
-                    'aria-label': `${service.name} · ${stateLabel(t, state)}`,
-                    title: `${service.name} · ${stateLabel(t, state)}`,
-                  },
-                  h('span', { className: 'sd-service-dot sd-service-dot-' + tone, 'aria-hidden': 'true' }),
-                  h('span', { className: 'sd-service-name' }, service.name),
-                  h('span', { className: 'sd-service-path' }, service.relativePath),
+                  const configInfo = service.runConfig
+                  return h('div', { key: service.id, className: 'sd-service-row' },
+                    h('button', {
+                      type: 'button',
+                      className: 'sd-service' + (isSelected ? ' sd-service-selected' : ''),
+                      onClick: () => selectService(service.id),
+                      'aria-current': isSelected ? 'true' : undefined,
+                      'aria-label': `${service.name} · ${stateLabel(t, state)}`,
+                      title: `${service.name} · ${stateLabel(t, state)}`,
+                    },
+                    h('span', { className: 'sd-service-dot sd-service-dot-' + tone, 'aria-hidden': 'true' }),
+                    h('span', { className: 'sd-service-name' }, service.name),
+                    h('span', { className: 'sd-service-path' }, service.relativePath),
+                    ),
+                    configInfo ? h('div', { className: 'sd-service-config-actions' },
+                      h('button', {
+                        type: 'button',
+                        className: 'sd-service-config-button sd-service-config-copy',
+                        'aria-label': `${tr(t, 'configCopy')} ${service.name}`,
+                        title: tr(t, 'configCopy'),
+                        disabled: !configInfo.canCopy || busy || scanning,
+                        onClick: () => openConfigDialog('copy', service.id),
+                      }, tr(t, 'configCopyShort')),
+                      h('button', {
+                        type: 'button',
+                        className: 'sd-service-config-button sd-service-config-edit',
+                        'aria-label': `${tr(t, 'configEdit')} ${service.name}`,
+                        title: tr(t, 'configEdit'),
+                        disabled: !configInfo.canEdit || busy || scanning,
+                        onClick: () => openConfigDialog('edit', service.id),
+                      }, tr(t, 'configEditShort')),
+                    ) : null,
                   )
                 }),
               ) : null,
@@ -1191,6 +1578,10 @@ window.__ModuleLoader__.load({
             h('div', { className: 'sd-detail-title-wrap' },
               h('div', { className: 'sd-detail-kicker' },
                 h('span', { className: 'sd-tech-badge' }, selected.technology || selected.groupLabel),
+                runConfig ? h('span', { className: 'sd-config-badge' + (runConfig.kind === 'clone' ? ' sd-config-badge-clone' : '') },
+                  tr(t, runConfig.kind === 'clone' ? 'configKindClone' : 'configKindDefault')) : null,
+                runConfig && runConfig.kind === 'default' && runConfig.customized
+                  ? h('span', { className: 'sd-config-badge' }, tr(t, 'configCustomized')) : null,
                 removed ? h('span', { className: 'sd-removed-badge' }, tr(t, 'removedBadge')) : null,
                 h('h3', { className: 'sd-detail-name' }, selected.name),
               ),
@@ -1219,21 +1610,39 @@ window.__ModuleLoader__.load({
           ),
           selectedState.error ? h('div', { className: 'sd-alert', role: 'alert' }, selectedState.error) : null,
           removed ? h('div', { className: 'sd-alert sd-alert-warn', role: 'status' }, tr(t, 'removedNotice')) : null,
+          runConfig && !runConfig.sourceAvailable ? h('div', { className: 'sd-alert sd-alert-warn', role: 'status' }, tr(t, 'configSourceMissing')) : null,
+          runConfig && runConfig.invalid ? h('div', { className: 'sd-alert sd-alert-warn', role: 'alert' }, tr(t, 'configInvalid')) : null,
           missing ? h('div', { className: 'sd-alert sd-alert-warn', role: 'alert' },
             tr(t, 'missingTools', { tools: selected.missingTools.join('、') }),
           ) : null,
           visibleActionError ? h('div', { className: 'sd-alert', role: 'alert' }, errorText(t, visibleActionError)) : null,
           visiblePollError ? h('div', { className: 'sd-alert sd-alert-warn', role: 'status' }, errorText(t, visiblePollError)) : null,
           h('div', { className: 'sd-command' + (commandOpen ? ' is-open' : '') },
-            h('button', {
-              type: 'button',
-              className: 'sd-command-toggle',
-              'aria-expanded': commandOpen,
-              onClick: () => setCommandOpen((value) => !value),
-              title: selected.command,
-            },
-              h(ChevronIcon, { open: commandOpen }),
-              h('span', { className: 'sd-command-toggle-label' }, tr(t, 'command')),
+            h('div', { className: 'sd-command-row' },
+              h('button', {
+                type: 'button',
+                className: 'sd-command-toggle',
+                'aria-expanded': commandOpen,
+                onClick: () => setCommandOpen((value) => !value),
+                title: selected.command,
+              },
+                h(ChevronIcon, { open: commandOpen }),
+                h('span', { className: 'sd-command-toggle-label' }, tr(t, 'command')),
+              ),
+              runConfig ? h('div', { className: 'sd-command-config-actions' },
+                h('button', {
+                  type: 'button',
+                  className: 'sd-config-action sd-config-copy',
+                  onClick: () => openConfigDialog('copy', selected.id),
+                  disabled: !canCopyConfig,
+                }, tr(t, 'configCopy')),
+                h('button', {
+                  type: 'button',
+                  className: 'sd-config-action sd-config-edit',
+                  onClick: () => openConfigDialog('edit', selected.id),
+                  disabled: !canEditConfig,
+                }, tr(t, 'configEdit')),
+              ) : null,
             ),
             commandOpen ? h('div', { className: 'sd-command-body' },
               h('code', null, selected.command),
@@ -1311,6 +1720,264 @@ window.__ModuleLoader__.load({
         )
       }
 
+      function renderConfigOverlay() {
+        const overlays = []
+        if (configDialog) {
+          const dialog = configDialog
+          const config = dialog.detail
+          const fields = dialog.fields
+          const capabilities = config && config.capabilities ? config.capabilities : {}
+          const saving = Boolean(dialog.saving)
+          const copyMode = dialog.mode === 'copy'
+          const title = tr(t, copyMode ? 'configCopyTitle' : 'configEditTitle')
+          const body = []
+          if (dialog.loading) {
+            body.push(h('div', { key: 'loading', className: 'sd-modal-loading' },
+              h('span', { className: 'sd-spinner', 'aria-hidden': 'true' }),
+              h('span', null, tr(t, 'configLoading')),
+            ))
+          } else if (dialog.error) {
+            body.push(h('p', { key: 'error', className: 'sd-modal-error', role: 'alert' }, errorText(t, dialog.error)))
+          } else if (fields) {
+            body.push(h('p', { key: 'note', className: 'sd-modal-note' },
+              tr(t, copyMode ? 'configCopyNote' : 'configEditNote', { name: config.sourceName }),
+            ))
+            if (config.invalid) {
+              body.push(h('p', { key: 'invalid', className: 'sd-modal-note sd-modal-note-warn', role: 'alert' }, tr(t, 'configInvalid')))
+            }
+            if (!copyMode && config.active) {
+              body.push(h('p', { key: 'next-start', className: 'sd-modal-note sd-modal-note-warn' }, tr(t, 'configNextStartNote')))
+            }
+            body.push(h('label', { key: 'name', className: 'sd-config-field' },
+              h('span', { className: 'sd-config-label' }, tr(t, 'configName')),
+              h('input', {
+                ref: configNameRef,
+                className: 'sd-config-input sd-config-name',
+                type: 'text',
+                value: fields.name,
+                placeholder: tr(t, 'configNamePlaceholder'),
+                maxLength: 80,
+                autoComplete: 'off',
+                spellCheck: false,
+                disabled: saving,
+                onChange: (event) => updateConfigField('name', event.target.value),
+              }),
+            ))
+            body.push(h('dl', { key: 'target', className: 'sd-config-readonly' },
+              h('dt', null, tr(t, 'configMainClass')),
+              h('dd', null, config.mainClass || '—'),
+              h('dt', null, tr(t, 'configModule')),
+              h('dd', null, config.module || '—'),
+            ))
+            body.push(h('label', { key: 'profiles', className: 'sd-config-field' },
+              h('span', { className: 'sd-config-label' }, tr(t, 'configProfiles')),
+              h('input', {
+                className: 'sd-config-input sd-config-profiles',
+                type: 'text',
+                value: fields.profiles,
+                placeholder: 'dev,local',
+                autoComplete: 'off',
+                spellCheck: false,
+                disabled: saving || !capabilities.profiles,
+                onChange: (event) => updateConfigField('profiles', event.target.value),
+              }),
+              h('p', { className: 'sd-config-help' }, tr(t, 'configProfilesHint')),
+              !capabilities.profiles && config.capabilityNotes && config.capabilityNotes.profiles
+                ? h('p', { className: 'sd-config-help sd-config-help-warn' }, tr(t, config.capabilityNotes.profiles)) : null,
+            ))
+            body.push(h('label', { key: 'jvm', className: 'sd-config-field' },
+              h('span', { className: 'sd-config-label' }, tr(t, 'configJvmOptions')),
+              h('textarea', {
+                className: 'sd-config-textarea sd-config-jvm',
+                rows: 3,
+                value: fields.jvmOptions,
+                placeholder: '-Xms256m\n-Dapp.locale=zh_CN\n-Dapp.greeting="你好 世界"',
+                spellCheck: false,
+                disabled: saving || !capabilities.jvmOptions,
+                onChange: (event) => updateConfigField('jvmOptions', event.target.value),
+              }),
+              h('p', { className: 'sd-config-help' }, tr(t, 'configJvmHint')),
+              !capabilities.jvmOptions && config.capabilityNotes && config.capabilityNotes.jvmOptions
+                ? h('p', { className: 'sd-config-help sd-config-help-warn' }, tr(t, config.capabilityNotes.jvmOptions)) : null,
+            ))
+            body.push(h('label', { key: 'args', className: 'sd-config-field' },
+              h('span', { className: 'sd-config-label' }, tr(t, 'configProgramArgs')),
+              h('textarea', {
+                className: 'sd-config-textarea sd-config-args',
+                rows: 3,
+                value: fields.programArgs,
+                placeholder: '--server.port=8081\n--app.message="你好 世界"',
+                spellCheck: false,
+                disabled: saving,
+                onChange: (event) => updateConfigField('programArgs', event.target.value),
+              }),
+              h('p', { className: 'sd-config-help' }, tr(t, 'configProgramHint')),
+            ))
+            body.push(h('div', { key: 'env', className: 'sd-config-field', role: 'group', 'aria-label': tr(t, 'configEnv') },
+              h('span', { className: 'sd-config-label' }, tr(t, 'configEnv')),
+              h('p', { className: 'sd-config-help' }, tr(t, 'configEnvHint')),
+              fields.env.map((entry, index) => h('div', { key: index, className: 'sd-config-env-row' },
+                h('input', {
+                  className: 'sd-config-input sd-config-env-key',
+                  type: 'text',
+                  value: entry.key,
+                  placeholder: tr(t, 'configEnvKeyPlaceholder'),
+                  'aria-label': `${tr(t, 'configEnvKey')} ${index + 1}`,
+                  autoComplete: 'off',
+                  spellCheck: false,
+                  disabled: saving,
+                  onChange: (event) => updateConfigEnv(index, 'key', event.target.value),
+                }),
+                h('input', {
+                  className: 'sd-config-input sd-config-env-value',
+                  type: entry.reveal ? 'text' : 'password',
+                  value: entry.value,
+                  placeholder: tr(t, 'configEnvValuePlaceholder'),
+                  'aria-label': `${tr(t, 'configEnvValue')} ${index + 1}`,
+                  autoComplete: 'off',
+                  spellCheck: false,
+                  disabled: saving,
+                  onChange: (event) => updateConfigEnv(index, 'value', event.target.value),
+                }),
+                h('button', {
+                  type: 'button',
+                  className: 'sd-config-action sd-config-env-toggle',
+                  onClick: () => updateConfigEnv(index, 'reveal', !entry.reveal),
+                  disabled: saving,
+                  'aria-pressed': entry.reveal ? 'true' : 'false',
+                  'aria-label': tr(t, entry.reveal ? 'configEnvHide' : 'configEnvShow'),
+                  title: tr(t, entry.reveal ? 'configEnvHide' : 'configEnvShow'),
+                }, tr(t, entry.reveal ? 'configEnvHide' : 'configEnvShow')),
+                h('button', {
+                  type: 'button',
+                  className: 'sd-config-remove',
+                  onClick: () => removeConfigEnv(index),
+                  disabled: saving,
+                  'aria-label': tr(t, 'configRemoveEnv'),
+                  title: tr(t, 'configRemoveEnv'),
+                }, '−'),
+              )),
+              h('button', {
+                type: 'button',
+                className: 'sd-config-action sd-config-add-env',
+                onClick: addConfigEnv,
+                disabled: saving,
+              }, tr(t, 'configAddEnv')),
+            ))
+            body.push(h('p', { key: 'local', className: 'sd-modal-note' }, tr(t, 'configSavedLocally')))
+            if (dialog.saveError) {
+              body.push(h('p', { key: 'save-error', className: 'sd-modal-error', role: 'alert' }, errorText(t, dialog.saveError)))
+            }
+          }
+          const leftActions = []
+          if (!copyMode && config && config.kind === 'default' && config.resetAvailable) {
+            leftActions.push(h('button', {
+              key: 'reset',
+              type: 'button',
+              className: 'sd-btn sd-config-reset',
+              onClick: () => openConfigConfirm('reset', dialog.serviceId, config.name),
+              disabled: saving,
+              title: tr(t, 'configReset'),
+            }, tr(t, 'configReset')))
+          } else if (!copyMode && config && config.kind === 'clone') {
+            leftActions.push(h('button', {
+              key: 'delete',
+              type: 'button',
+              className: 'sd-btn sd-btn-danger sd-config-delete',
+              onClick: () => openConfigConfirm('delete', dialog.serviceId, config.name),
+              disabled: saving || config.active,
+              title: config.active ? tr(t, 'configActiveDelete') : tr(t, 'configDelete'),
+            }, tr(t, 'configDelete')))
+          }
+          overlays.push(h('div', {
+            key: 'config-modal',
+            className: 'sd-modal-backdrop',
+            onMouseDown: (event) => {
+              if (event.target === event.currentTarget) closeConfigDialog()
+            },
+          }, h('div', {
+            className: 'sd-modal sd-config-modal',
+            role: 'dialog',
+            'aria-modal': 'true',
+            'aria-label': title,
+          },
+          h('div', { className: 'sd-modal-head' },
+            h('div', { className: 'sd-modal-heading' },
+              h('h3', { className: 'sd-modal-title' }, title),
+              config ? h('div', { className: 'sd-modal-subtitle' }, tr(t, 'configSource', { name: config.sourceName })) : null,
+            ),
+            h('button', {
+              type: 'button',
+              className: 'sd-modal-close',
+              onClick: closeConfigDialog,
+              disabled: saving,
+              'aria-label': tr(t, 'configClose'),
+              title: tr(t, 'configClose'),
+            }, '×'),
+          ),
+          h('div', { className: 'sd-modal-body' }, body),
+          h('div', { className: 'sd-modal-foot' },
+            leftActions,
+            h('div', { className: 'sd-modal-foot-right' },
+              h('button', { type: 'button', className: 'sd-btn sd-config-cancel', onClick: closeConfigDialog, disabled: saving }, tr(t, 'configCancel')),
+              fields && !dialog.error ? h('button', {
+                type: 'button',
+                className: 'sd-btn sd-btn-primary sd-config-save',
+                onClick: saveConfigDialog,
+                disabled: saving,
+              }, saving ? tr(t, 'configSaving') : tr(t, 'configSave')) : null,
+            ),
+          ))))
+        }
+        if (confirmDialog) {
+          const dialog = confirmDialog
+          const isDelete = dialog.kind === 'delete'
+          const title = tr(t, isDelete ? 'configDeleteConfirmTitle' : 'configResetConfirmTitle')
+          const body = tr(t, isDelete ? 'configDeleteConfirmBody' : 'configResetConfirmBody', { name: dialog.name })
+          overlays.push(h('div', {
+            key: 'confirm-modal',
+            className: 'sd-modal-backdrop sd-confirm-backdrop',
+            onMouseDown: (event) => {
+              if (event.target === event.currentTarget) closeConfigConfirm()
+            },
+          }, h('div', {
+            className: 'sd-modal sd-modal-confirm',
+            role: 'alertdialog',
+            'aria-modal': 'true',
+            'aria-label': title,
+          },
+          h('div', { className: 'sd-modal-head' },
+            h('div', { className: 'sd-modal-heading' }, h('h3', { className: 'sd-modal-title' }, title)),
+            h('button', {
+              type: 'button',
+              className: 'sd-modal-close',
+              onClick: closeConfigConfirm,
+              disabled: dialog.busy,
+              'aria-label': tr(t, 'configClose'),
+              title: tr(t, 'configClose'),
+            }, '×'),
+          ),
+          h('div', { className: 'sd-modal-body' },
+            h('p', { className: 'sd-modal-note' }, body),
+            dialog.error ? h('p', { className: 'sd-modal-error', role: 'alert' }, errorText(t, dialog.error)) : null,
+          ),
+          h('div', { className: 'sd-modal-foot' },
+            h('div', { className: 'sd-modal-foot-right' },
+              h('button', { type: 'button', className: 'sd-btn sd-confirm-cancel', onClick: closeConfigConfirm, disabled: dialog.busy }, tr(t, 'configCancel')),
+              h('button', {
+                type: 'button',
+                className: 'sd-btn sd-confirm-accept ' + (isDelete ? 'sd-btn-danger' : 'sd-btn-primary'),
+                onClick: confirmConfigDestructive,
+                disabled: dialog.busy,
+              }, dialog.busy
+                ? tr(t, isDelete ? 'configDeleting' : 'configResetting')
+                : tr(t, isDelete ? 'configDeleteConfirm' : 'configResetConfirm')),
+            ),
+          ))))
+        }
+        return overlays
+      }
+
       return h('div', {
         className: 'sd-root',
         ref: rootRef,
@@ -1323,6 +1990,7 @@ window.__ModuleLoader__.load({
           className: 'sd-shell' + (dragging ? ' sd-resizing' : ''),
           style: { '--sd-left-width': width + 'px' },
         }, sidebar, resizer, detail),
+        renderConfigOverlay(),
       )
     }
 

@@ -20,6 +20,8 @@ export async function apply(ctx) {
   const tempDirectory = await fs.mkdtemp(path.join(os.tmpdir(), 'dsh-plugin-service-deck-'))
   const gradleInit = await createGradleInitScript(tempDirectory)
   const manager = new ServiceProcessManager()
+  const profileDirectory = process.env.DSH_PROFILE_DIR || path.join(os.homedir(), '.dsh')
+  const javaConfigDirectory = path.join(profileDirectory, 'plugin-data', 'dsh-plugin-service-deck')
   const resolveWorkspace = createWorkspaceResolver({
     sessions: ctx.sessions,
     workspaceRegistry: ctx.workspaceRegistry,
@@ -30,6 +32,7 @@ export async function apply(ctx) {
     manager,
     scan: scanWorkspace,
     scanOptions: { gradleInitScript: gradleInit.file },
+    configDirectory: javaConfigDirectory,
   })
 
   ctx.effect(() => {

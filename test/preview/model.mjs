@@ -65,19 +65,48 @@ function services() {
     })
   }
   result.push({
-    id: 'svc-ops-console',
-    name: 'OpsConsole · dotnet',
-    group: 'dotnet',
-    groupLabel: '.NET',
-    technology: '.NET',
-    relativePath: 'tools/ops-console',
-    description: 'C# · ASP.NET Core',
-    command: 'dotnet run --project tools/ops-console/OpsConsole.csproj',
+    id: 'svc-legacy-maven',
+    name: 'LegacyApplication',
+    group: 'java-maven',
+    groupLabel: 'Java · Maven',
+    technology: 'Java',
+    relativePath: 'tools/legacy',
+    description: 'Java · Maven exec',
+    command: 'mvn -f tools/legacy/pom.xml compile exec:java -Dexec.mainClass=com.example.legacy.LegacyApplication',
     missingTools: [],
-    hints: [],
+    hints: ['maven-exec'],
     removed: false,
   })
   return result
+}
+
+function previewRunConfig(service) {
+  const javaMaven = service.group === 'java-maven'
+  return {
+    kind: 'default',
+    sourceId: service.id,
+    sourceName: service.name,
+    mainClass: service.id === 'svc-legacy-maven' ? 'com.example.legacy.LegacyApplication' : 'com.example.' + service.name,
+    module: service.relativePath,
+    capabilities: {
+      profiles: !javaMaven,
+      jvmOptions: !javaMaven,
+      programArgs: true,
+      env: true,
+    },
+    profiles: [],
+    jvmOptionCount: 0,
+    programArgCount: 0,
+    envKeyCount: 0,
+    envKeys: [],
+    customized: false,
+    sourceAvailable: true,
+    invalid: false,
+    canEdit: true,
+    canCopy: true,
+    canDelete: false,
+    canReset: false,
+  }
 }
 
 const MESSAGES = [
@@ -249,6 +278,11 @@ function secondaryLogs(mode) {
 
 export function buildPreviewModel(mode = 'ansi') {
   const list = services()
+  for (const service of list) {
+    if (['spring-boot-maven', 'spring-boot-gradle', 'java-maven', 'java-gradle', 'java'].includes(service.group)) {
+      service.runConfig = previewRunConfig(service)
+    }
+  }
   const logsByService = {}
   logsByService[list[0].id] = mainLogs(mode)
   logsByService[list[1].id] = secondaryLogs(mode)
