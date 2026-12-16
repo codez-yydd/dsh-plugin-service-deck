@@ -1,0 +1,4 @@
+- insert:
+    - id: service-deck
+      name: dsh-plugin-service-deck
+      config: {}

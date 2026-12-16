@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Services",
+    "description": "Discover and run local services in the current Session workspace, with type grouping, independent live logs, parallel runs, stopping, and process-tree cleanup."
+  }
+}
