@@ -4,7 +4,7 @@ window.__ModuleLoader__.load({
   id: 'dsh-plugin-service-deck',
   factory(require) {
     const React = require('react')
-    const { createElement: h, useEffect, useId, useRef, useState } = React
+    const { createElement: h, useEffect, useId, useMemo, useRef, useState } = React
     const NS = 'serviceDeck'
     const VIEW_ID = 'service-deck'
     const VIEW_ORDER = 20
@@ -16,6 +16,7 @@ window.__ModuleLoader__.load({
     const DEFAULT_LIMIT = { entries: 2000, bytes: 256 * 1024, lineBytes: 32 * 1024 }
     const DEFAULT_LOG_META = { epoch: 0, cursor: 0, dropped: 0, retained: 0, bytes: 0, limit: DEFAULT_LIMIT }
     const ACTIVE_STATES = new Set(['starting', 'running', 'stopping'])
+    const EMPTY_LOGS = []
     const STREAM_LABEL_KEYS = { stdout: 'log.stdout', stderr: 'log.stderr', system: 'log.system' }
     const STREAM_SHORT = { stdout: 'OUT', stderr: 'ERR', system: 'SYS' }
 
@@ -69,6 +70,9 @@ window.__ModuleLoader__.load({
       hintWindowsWrapper: 'Windows 下未使用 .bat/.cmd wrapper；需要 PATH 中可直接执行的工具',
       logTitle: '实时日志',
       follow: '跟随',
+      resumeFollow: '继续跟随',
+      pauseFollow: '暂停跟随',
+      wrap: '换行',
       clear: '清空',
       logEmpty: '暂无日志。启动服务后，stdout 和 stderr 会实时显示在这里。',
       logRetained: '保留 {kept} / {max} 条',
@@ -151,6 +155,9 @@ window.__ModuleLoader__.load({
       hintWindowsWrapper: 'Windows does not use .bat/.cmd wrappers here; the tool must be directly executable on PATH',
       logTitle: 'Live log',
       follow: 'Follow',
+      resumeFollow: 'Resume follow',
+      pauseFollow: 'Pause follow',
+      wrap: 'Wrap',
       clear: 'Clear',
       logEmpty: 'No log yet. Start the service to stream stdout and stderr here.',
       logRetained: '{kept} / {max} retained',
@@ -194,105 +201,202 @@ window.__ModuleLoader__.load({
     }
 
     const CSS = `
-.sd-root { height: 100%; width: 100%; min-height: 0; overflow: hidden; color: var(--dsw-alias-label-primary); background: var(--dsw-alias-bg-base); font-size: 13px; line-height: 1.45; }
+.sd-root { --sd-text: var(--dsw-alias-label-primary, CanvasText); --sd-muted: var(--dsw-alias-label-secondary, GrayText); --sd-canvas: var(--dsw-alias-bg-base, Canvas); --sd-surface: var(--dsw-alias-bg-layer-1, color-mix(in srgb, Canvas 94%, CanvasText)); --sd-surface-2: var(--dsw-alias-bg-layer-2, color-mix(in srgb, Canvas 88%, CanvasText)); --sd-border: var(--dsw-alias-border-l1, color-mix(in srgb, CanvasText 22%, Canvas)); --sd-border-strong: var(--dsw-alias-border-l2, color-mix(in srgb, CanvasText 34%, Canvas)); --sd-brand: var(--dsw-alias-brand-primary, AccentColor); --sd-error: var(--dsw-alias-state-error-primary, #e5484d); --sd-success: var(--dsw-alias-state-success-primary, #2e9d57); --sd-warn: var(--dsw-alias-state-warn-primary, #c18400); --sd-ansi-black: color-mix(in srgb, var(--sd-muted) 72%, var(--sd-canvas)); --sd-ansi-red: var(--sd-error); --sd-ansi-green: var(--sd-success); --sd-ansi-yellow: var(--sd-warn); --sd-ansi-blue: var(--sd-brand); --sd-ansi-magenta: color-mix(in srgb, var(--sd-brand) 55%, var(--sd-error)); --sd-ansi-cyan: color-mix(in srgb, var(--sd-brand) 55%, var(--sd-success)); --sd-ansi-white: var(--sd-text); --sd-ansi-bright-black: var(--sd-muted); --sd-ansi-bright-red: color-mix(in srgb, var(--sd-ansi-red) 72%, var(--sd-text)); --sd-ansi-bright-green: color-mix(in srgb, var(--sd-ansi-green) 72%, var(--sd-text)); --sd-ansi-bright-yellow: color-mix(in srgb, var(--sd-ansi-yellow) 72%, var(--sd-text)); --sd-ansi-bright-blue: color-mix(in srgb, var(--sd-ansi-blue) 72%, var(--sd-text)); --sd-ansi-bright-magenta: color-mix(in srgb, var(--sd-ansi-magenta) 72%, var(--sd-text)); --sd-ansi-bright-cyan: color-mix(in srgb, var(--sd-ansi-cyan) 72%, var(--sd-text)); --sd-ansi-bright-white: var(--sd-text); container-type: inline-size; container-name: sd-root; height: 100%; width: 100%; min-height: 0; box-sizing: border-box; overflow: hidden; padding-bottom: calc(var(--dsh-composer-height, 152px) + 8px); color: var(--sd-text); background: var(--sd-canvas); font-size: 13px; line-height: 1.45; }
 .sd-root * { box-sizing: border-box; }
-.sd-shell { display: grid; grid-template-columns: minmax(180px, var(--sd-left-width, 292px)) 7px minmax(0, 1fr); height: 100%; min-height: 0; color: var(--dsw-alias-label-primary); }
+.sd-shell { display: grid; grid-template-columns: minmax(180px, var(--sd-left-width, 292px)) 7px minmax(0, 1fr); height: 100%; min-height: 0; color: var(--sd-text); }
 .sd-sidebar { display: flex; flex-direction: column; min-width: 0; min-height: 0; padding: 10px 2px 0 10px; }
 .sd-side-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 2px 3px 0 4px; }
 .sd-side-title { min-width: 0; }
 .sd-heading { margin: 0; font-size: 16px; line-height: 1.25; font-weight: 650; letter-spacing: 0.01em; }
-.sd-subtitle { margin: 2px 0 0; color: var(--dsw-alias-label-secondary); font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.sd-icon-button { appearance: none; border: 0; background: transparent; color: var(--dsw-alias-label-secondary); width: 30px; height: 30px; flex: none; display: inline-flex; align-items: center; justify-content: center; border-radius: 8px; cursor: pointer; }
-.sd-icon-button:hover:not(:disabled) { color: var(--dsw-alias-label-primary); background: var(--dsw-alias-bg-layer-2); }
+.sd-subtitle { margin: 2px 0 0; color: var(--sd-muted); font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sd-icon-button { appearance: none; border: 0; background: transparent; color: var(--sd-muted); width: 30px; height: 30px; flex: none; display: inline-flex; align-items: center; justify-content: center; border-radius: 8px; cursor: pointer; }
+.sd-icon-button:hover:not(:disabled) { color: var(--sd-text); background: var(--sd-surface-2); }
 .sd-icon-button:disabled { opacity: 0.55; cursor: default; }
-.sd-root button:focus-visible, .sd-root [tabindex]:focus-visible { outline: 2px solid var(--dsw-alias-brand-primary); outline-offset: 2px; }
-.sd-workspace { margin: 8px 3px 0 4px; padding-bottom: 8px; border-bottom: 1px solid var(--dsw-alias-border-l1); color: var(--dsw-alias-label-secondary); font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.sd-summary { padding: 8px 4px 4px; font-size: 11.5px; color: var(--dsw-alias-label-secondary); }
-.sd-scan-notes { margin: 0 4px 6px; padding: 0; list-style: none; color: var(--dsw-alias-label-secondary); font-size: 10.5px; line-height: 1.45; }
+.sd-root button:focus-visible, .sd-root [tabindex]:focus-visible { outline: 2px solid var(--sd-brand); outline-offset: 2px; }
+.sd-workspace { margin: 8px 3px 0 4px; padding-bottom: 8px; border-bottom: 1px solid var(--sd-border); color: var(--sd-muted); font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sd-summary { padding: 8px 4px 4px; font-size: 11.5px; color: var(--sd-muted); }
+.sd-scan-notes { margin: 0 4px 6px; padding: 0; list-style: none; color: var(--sd-muted); font-size: 10.5px; line-height: 1.45; }
 .sd-scan-notes li { margin: 1px 0; }
 .sd-tree { flex: 1 1 auto; min-height: 0; overflow: auto; padding: 0 1px 12px 0; }
 .sd-group { margin-top: 6px; }
-.sd-group-head { appearance: none; border: 0; background: transparent; color: var(--dsw-alias-label-secondary); width: 100%; display: flex; align-items: center; gap: 5px; text-align: left; padding: 5px 4px 4px 2px; border-radius: 6px; cursor: pointer; font: inherit; font-size: 11px; font-weight: 600; }
-.sd-group-head:hover { background: var(--dsw-alias-bg-layer-2); color: var(--dsw-alias-label-primary); }
+.sd-group-head { appearance: none; border: 0; background: transparent; color: var(--sd-muted); width: 100%; display: flex; align-items: center; gap: 5px; text-align: left; padding: 5px 4px 4px 2px; border-radius: 6px; cursor: pointer; font: inherit; font-size: 11px; font-weight: 600; }
+.sd-group-head:hover { background: var(--sd-surface-2); color: var(--sd-text); }
 .sd-group-label { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .sd-group-count { flex: none; font-weight: 500; opacity: 0.7; }
 .sd-group-items { display: flex; flex-direction: column; gap: 2px; }
 .sd-service { appearance: none; width: 100%; display: block; text-align: left; border: 1px solid transparent; border-radius: 8px; background: transparent; color: inherit; padding: 7px 8px 7px 9px; cursor: pointer; font: inherit; }
-.sd-service:hover { background: var(--dsw-alias-bg-layer-2); }
-.sd-service.sd-service-selected { background: color-mix(in srgb, var(--dsw-alias-brand-primary) 12%, transparent); border-color: color-mix(in srgb, var(--dsw-alias-brand-primary) 34%, transparent); }
+.sd-service:hover { background: var(--sd-surface-2); }
+.sd-service.sd-service-selected { background: color-mix(in srgb, var(--sd-brand) 12%, transparent); border-color: color-mix(in srgb, var(--sd-brand) 34%, transparent); }
 .sd-service-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 560; }
-.sd-service-path { margin-top: 1px; color: var(--dsw-alias-label-secondary); font-size: 10.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sd-service-path { margin-top: 1px; color: var(--sd-muted); font-size: 10.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .sd-service-state { margin-top: 4px; }
-.sd-status { display: inline-flex; align-items: center; gap: 5px; font-size: 10.5px; white-space: nowrap; color: var(--dsw-alias-label-secondary); }
-.sd-status-success { color: var(--dsw-alias-state-success-primary); }
-.sd-status-warn { color: var(--dsw-alias-state-warn-primary); }
-.sd-status-error { color: var(--dsw-alias-state-error-primary); }
-.sd-status-idle { color: var(--dsw-alias-label-secondary); }
+.sd-status { display: inline-flex; align-items: center; gap: 5px; font-size: 10.5px; white-space: nowrap; color: var(--sd-muted); }
+.sd-status-success { color: var(--sd-success); }
+.sd-status-warn { color: var(--sd-warn); }
+.sd-status-error { color: var(--sd-error); }
+.sd-status-idle { color: var(--sd-muted); }
 .sd-dot { width: 6px; height: 6px; border-radius: 50%; display: inline-block; flex: none; background: currentColor; }
 .sd-resizer { width: 7px; cursor: col-resize; touch-action: none; position: relative; outline-offset: -3px; }
-.sd-resizer::before { content: ''; position: absolute; top: 10px; bottom: 10px; left: 3px; width: 1px; background: var(--dsw-alias-border-l1); }
-.sd-resizer:hover::before, .sd-resizer:focus-visible::before, .sd-resizing .sd-resizer::before { width: 2px; left: 2px; background: var(--dsw-alias-brand-primary); }
+.sd-resizer::before { content: ''; position: absolute; top: 10px; bottom: 10px; left: 3px; width: 1px; background: var(--sd-border); }
+.sd-resizer:hover::before, .sd-resizer:focus-visible::before, .sd-resizing .sd-resizer::before { width: 2px; left: 2px; background: var(--sd-brand); }
 .sd-resizing .sd-sidebar, .sd-resizing .sd-detail { user-select: none; }
 .sd-detail { display: flex; flex-direction: column; min-width: 0; min-height: 0; padding: 10px 12px 12px 5px; overflow: hidden; }
 .sd-detail-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
 .sd-detail-title-wrap { min-width: 0; flex: 1 1 180px; }
 .sd-detail-kicker { display: flex; align-items: center; gap: 7px; min-width: 0; flex-wrap: wrap; }
-.sd-tech-badge { display: inline-flex; align-items: center; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; border-radius: 999px; padding: 1px 7px; font-size: 10px; font-weight: 650; color: var(--dsw-alias-brand-primary); background: color-mix(in srgb, var(--dsw-alias-brand-primary) 11%, transparent); }
-.sd-removed-badge { display: inline-flex; align-items: center; border: 1px solid color-mix(in srgb, var(--dsw-alias-state-warn-primary) 40%, transparent); border-radius: 999px; padding: 0 7px; font-size: 10px; font-weight: 650; color: var(--dsw-alias-state-warn-primary); }
+.sd-tech-badge { display: inline-flex; align-items: center; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; border-radius: 999px; padding: 1px 7px; font-size: 10px; font-weight: 650; color: var(--sd-brand); background: color-mix(in srgb, var(--sd-brand) 11%, transparent); }
+.sd-removed-badge { display: inline-flex; align-items: center; border: 1px solid color-mix(in srgb, var(--sd-warn) 40%, transparent); border-radius: 999px; padding: 0 7px; font-size: 10px; font-weight: 650; color: var(--sd-warn); }
 .sd-detail-name { margin: 0; min-width: 0; font-size: 15px; line-height: 1.35; font-weight: 650; overflow-wrap: anywhere; }
-.sd-detail-path { margin-top: 2px; color: var(--dsw-alias-label-secondary); font-size: 11px; overflow-wrap: anywhere; }
+.sd-detail-path { margin-top: 2px; color: var(--sd-muted); font-size: 11px; overflow-wrap: anywhere; }
 .sd-actions { display: flex; align-items: center; gap: 5px; flex: 0 1 auto; flex-wrap: wrap; }
-.sd-btn { appearance: none; font: inherit; font-size: 11.5px; font-weight: 550; min-height: 28px; display: inline-flex; align-items: center; justify-content: center; gap: 5px; padding: 0 10px; line-height: 1; border: 1px solid var(--dsw-alias-border-l2); background: var(--dsw-alias-bg-layer-1); color: var(--dsw-alias-label-primary); border-radius: 7px; cursor: pointer; }
-.sd-btn:hover:not(:disabled) { background: var(--dsw-alias-bg-layer-2); border-color: var(--dsw-alias-border-l2); }
+.sd-btn { appearance: none; font: inherit; font-size: 11.5px; font-weight: 550; min-height: 28px; display: inline-flex; align-items: center; justify-content: center; gap: 5px; padding: 0 10px; line-height: 1; border: 1px solid var(--sd-border-strong); background: var(--sd-surface); color: var(--sd-text); border-radius: 7px; cursor: pointer; }
+.sd-btn:hover:not(:disabled) { background: var(--sd-surface-2); border-color: var(--sd-border-strong); }
 .sd-btn:disabled { opacity: 0.45; cursor: default; }
-.sd-btn-primary { border-color: var(--dsw-alias-brand-primary); background: var(--dsw-alias-brand-primary); color: var(--dsw-alias-bg-base); }
-.sd-btn-primary:hover:not(:disabled) { background: var(--dsw-alias-brand-primary); border-color: var(--dsw-alias-brand-primary); filter: brightness(1.05); }
-.sd-btn-quiet { border-color: transparent; background: transparent; color: var(--dsw-alias-label-secondary); }
-.sd-btn-quiet:hover:not(:disabled) { color: var(--dsw-alias-label-primary); background: var(--dsw-alias-bg-layer-2); }
-.sd-toggle { appearance: none; display: inline-flex; align-items: center; gap: 5px; min-height: 26px; padding: 0 8px; border: 1px solid transparent; border-radius: 7px; background: transparent; color: var(--dsw-alias-label-secondary); font: inherit; font-size: 11px; cursor: pointer; }
-.sd-toggle:hover { background: var(--dsw-alias-bg-layer-2); color: var(--dsw-alias-label-primary); }
-.sd-toggle.is-on { background: color-mix(in srgb, var(--dsw-alias-brand-primary) 12%, transparent); color: var(--dsw-alias-brand-primary); }
+.sd-btn-primary { border-color: var(--sd-brand); background: var(--sd-brand); color: var(--sd-canvas); }
+.sd-btn-primary:hover:not(:disabled) { background: var(--sd-brand); border-color: var(--sd-brand); filter: brightness(1.05); }
+.sd-btn-quiet { border-color: transparent; background: transparent; color: var(--sd-muted); }
+.sd-btn-quiet:hover:not(:disabled) { color: var(--sd-text); background: var(--sd-surface-2); }
+.sd-toggle { appearance: none; display: inline-flex; align-items: center; gap: 5px; min-height: 26px; padding: 0 8px; border: 1px solid transparent; border-radius: 7px; background: transparent; color: var(--sd-muted); font: inherit; font-size: 11px; cursor: pointer; }
+.sd-toggle:hover { background: var(--sd-surface-2); color: var(--sd-text); }
+.sd-toggle.is-on { background: color-mix(in srgb, var(--sd-brand) 12%, transparent); color: var(--sd-brand); }
 .sd-follow-mark { width: 6px; height: 6px; border-radius: 50%; background: currentColor; opacity: 0.45; }
 .sd-toggle.is-on .sd-follow-mark { opacity: 1; }
-.sd-command { margin: 9px 0 0; padding: 8px 10px; border: 1px solid var(--dsw-alias-border-l1); border-radius: 9px; background: var(--dsw-alias-bg-layer-1); overflow: hidden; flex: none; }
-.sd-command-label { margin: 0 0 4px; color: var(--dsw-alias-label-secondary); font-size: 10.5px; font-weight: 600; }
-.sd-command code { display: block; max-height: 86px; overflow: auto; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 11px; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; word-break: break-word; color: var(--dsw-alias-label-primary); }
-.sd-command-hint { margin: 5px 0 0; color: var(--dsw-alias-label-secondary); font-size: 10.5px; }
+.sd-command { margin: 9px 0 0; padding: 8px 10px; border: 1px solid var(--sd-border); border-radius: 9px; background: var(--sd-surface); overflow: hidden; flex: none; }
+.sd-command-label { margin: 0 0 4px; color: var(--sd-muted); font-size: 10.5px; font-weight: 600; }
+.sd-command code { display: block; max-height: 86px; overflow: auto; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 11px; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; word-break: break-word; color: var(--sd-text); }
+.sd-command-hint { margin: 5px 0 0; color: var(--sd-muted); font-size: 10.5px; }
 .sd-hint-list { display: flex; flex-wrap: wrap; gap: 4px 6px; margin: 6px 0 0; padding: 0; list-style: none; }
-.sd-hint-list li { border: 1px solid var(--dsw-alias-border-l1); border-radius: 6px; padding: 2px 6px; color: var(--dsw-alias-label-secondary); font-size: 10.5px; line-height: 1.4; }
-.sd-alert { margin: 8px 0 0; padding: 7px 9px; border: 1px solid color-mix(in srgb, var(--dsw-alias-state-error-primary) 40%, transparent); border-radius: 8px; color: var(--dsw-alias-state-error-primary); background: color-mix(in srgb, var(--dsw-alias-state-error-primary) 8%, transparent); font-size: 11.5px; overflow-wrap: anywhere; }
-.sd-alert-warn { border-color: color-mix(in srgb, var(--dsw-alias-state-warn-primary) 42%, transparent); color: var(--dsw-alias-state-warn-primary); background: color-mix(in srgb, var(--dsw-alias-state-warn-primary) 8%, transparent); }
-.sd-state-line { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-top: 7px; min-height: 20px; padding: 0 1px; font-size: 11px; color: var(--dsw-alias-label-secondary); }
+.sd-hint-list li { border: 1px solid var(--sd-border); border-radius: 6px; padding: 2px 6px; color: var(--sd-muted); font-size: 10.5px; line-height: 1.4; }
+.sd-alert { margin: 8px 0 0; padding: 7px 9px; border: 1px solid color-mix(in srgb, var(--sd-error) 40%, transparent); border-radius: 8px; color: var(--sd-error); background: color-mix(in srgb, var(--sd-error) 8%, transparent); font-size: 11.5px; overflow-wrap: anywhere; }
+.sd-alert-warn { border-color: color-mix(in srgb, var(--sd-warn) 42%, transparent); color: var(--sd-warn); background: color-mix(in srgb, var(--sd-warn) 8%, transparent); }
+.sd-state-line { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-top: 7px; min-height: 20px; padding: 0 1px; font-size: 11px; color: var(--sd-muted); }
 .sd-state-line .sd-status { font-size: 11px; }
-.sd-inline-note { font-size: 10.5px; color: var(--dsw-alias-label-secondary); }
-.sd-detail-spacer { flex: 1 1 auto; min-height: 8px; }
+.sd-inline-note { font-size: 10.5px; color: var(--sd-muted); }
 .sd-log-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; padding: 0 1px 5px; flex: none; }
 .sd-log-title { display: flex; align-items: baseline; flex-wrap: wrap; gap: 7px; min-width: 0; }
 .sd-log-title strong { font-size: 12px; font-weight: 620; }
-.sd-log-stats { color: var(--dsw-alias-label-secondary); font-size: 10.5px; }
+.sd-log-stats { color: var(--sd-muted); font-size: 10.5px; }
 .sd-log-controls { display: flex; align-items: center; gap: 3px; margin-left: auto; }
-.sd-log-viewport { flex: 1 1 190px; min-height: 130px; overflow: auto; border: 1px solid var(--dsw-alias-border-l1); border-radius: 9px; background: var(--dsw-alias-bg-layer-1); font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 11px; line-height: 1.55; tab-size: 2; }
+.sd-log-viewport { flex: 1 1 190px; min-height: 130px; overflow: auto; border: 1px solid var(--sd-border); border-radius: 9px; background: var(--sd-surface); font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 11px; line-height: 1.55; tab-size: 2; }
 .sd-log-line { display: grid; grid-template-columns: 31px minmax(0, 1fr); column-gap: 8px; padding: 1px 9px; align-items: start; }
 .sd-log-line:first-child { padding-top: 7px; }
 .sd-log-line:last-child { padding-bottom: 7px; }
-.sd-log-stream { color: var(--dsw-alias-label-secondary); opacity: 0.72; user-select: none; font-size: 9.5px; letter-spacing: 0.02em; padding-top: 2px; }
-.sd-log-text { color: var(--dsw-alias-label-primary); white-space: pre-wrap; overflow-wrap: anywhere; word-break: break-word; }
-.sd-log-stderr .sd-log-stream, .sd-log-stderr .sd-log-text { color: var(--dsw-alias-state-error-primary); }
-.sd-log-system .sd-log-stream, .sd-log-system .sd-log-text { color: var(--dsw-alias-label-secondary); }
-.sd-log-empty { display: flex; align-items: center; justify-content: center; min-height: 130px; padding: 18px; color: var(--dsw-alias-label-secondary); font-family: inherit; font-size: 11.5px; text-align: center; }
-.sd-log-foot { margin-top: 5px; color: var(--dsw-alias-label-secondary); font-size: 10px; padding: 0 1px; flex: none; }
-.sd-none { flex: 1 1 auto; min-height: 180px; display: flex; flex-direction: column; align-items: center; justify-content: center; padding: 22px; text-align: center; color: var(--dsw-alias-label-secondary); }
-.sd-none strong { color: var(--dsw-alias-label-primary); font-size: 14px; font-weight: 600; margin-bottom: 4px; }
-.sd-side-message { flex: 1 1 auto; display: flex; flex-direction: column; align-items: center; justify-content: center; padding: 24px 16px; text-align: center; color: var(--dsw-alias-label-secondary); font-size: 11.5px; line-height: 1.65; }
-.sd-side-message strong { color: var(--dsw-alias-label-primary); font-size: 13px; margin-bottom: 5px; }
+.sd-log-stream { color: var(--sd-muted); opacity: 0.72; user-select: none; font-size: 9.5px; letter-spacing: 0.02em; padding-top: 2px; }
+.sd-log-text { color: var(--sd-text); white-space: pre-wrap; overflow-wrap: anywhere; word-break: break-word; }
+.sd-log-stderr .sd-log-stream, .sd-log-stderr .sd-log-text { color: var(--sd-error); }
+.sd-log-system .sd-log-stream, .sd-log-system .sd-log-text { color: var(--sd-muted); }
+.sd-log-empty { display: flex; align-items: center; justify-content: center; min-height: 130px; padding: 18px; color: var(--sd-muted); font-family: inherit; font-size: 11.5px; text-align: center; }
+.sd-log-foot { margin-top: 5px; color: var(--sd-muted); font-size: 10px; padding: 0 1px; flex: none; }
+.sd-none { flex: 1 1 auto; min-height: 180px; display: flex; flex-direction: column; align-items: center; justify-content: center; padding: 22px; text-align: center; color: var(--sd-muted); }
+.sd-none strong { color: var(--sd-text); font-size: 14px; font-weight: 600; margin-bottom: 4px; }
+.sd-side-message { flex: 1 1 auto; display: flex; flex-direction: column; align-items: center; justify-content: center; padding: 24px 16px; text-align: center; color: var(--sd-muted); font-size: 11.5px; line-height: 1.65; }
+.sd-side-message strong { color: var(--sd-text); font-size: 13px; margin-bottom: 5px; }
 .sd-side-message p { margin: 0 0 8px; max-width: 250px; }
-.sd-inline-error { margin: 6px 3px 0; padding: 6px 8px; border-radius: 7px; color: var(--dsw-alias-state-error-primary); background: color-mix(in srgb, var(--dsw-alias-state-error-primary) 9%, transparent); font-size: 11px; overflow-wrap: anywhere; }
-.sd-spinner { width: 15px; height: 15px; border: 2px solid var(--dsw-alias-border-l2); border-top-color: var(--dsw-alias-brand-primary); border-radius: 50%; animation: sd-rotate 0.9s linear infinite; margin-bottom: 8px; }
+.sd-inline-error { margin: 6px 3px 0; padding: 6px 8px; border-radius: 7px; color: var(--sd-error); background: color-mix(in srgb, var(--sd-error) 9%, transparent); font-size: 11px; overflow-wrap: anywhere; }
+.sd-spinner { width: 15px; height: 15px; border: 2px solid var(--sd-border-strong); border-top-color: var(--sd-brand); border-radius: 50%; animation: sd-rotate 0.9s linear infinite; margin-bottom: 8px; }
 .sd-spin { animation: sd-rotate 0.9s linear infinite; }
 .sd-sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }
 @keyframes sd-rotate { to { transform: rotate(360deg); } }
 @media (prefers-reduced-motion: reduce) { .sd-spinner, .sd-spin { animation: none; } }
 @media (max-width: 640px) { .sd-shell { grid-template-columns: minmax(148px, 42%) 0 minmax(0, 1fr); } .sd-resizer { display: none; } .sd-sidebar { padding-left: 7px; } .sd-detail { padding-right: 8px; padding-left: 6px; } .sd-actions { width: 100%; } }
+/* 0.1.2: fill the host's visible band, keep the sidebar and console as the only scrollers. */
+.sd-shell { height: 100%; min-height: 0; overflow: hidden; }
+.sd-shell { grid-template-columns: minmax(180px, min(var(--sd-left-width, 292px), calc(100% - 280px))) 7px minmax(0, 1fr); }
+.sd-sidebar { padding: 6px 2px 4px 8px; }
+.sd-side-head { gap: 5px; padding: 0 2px 0 4px; }
+.sd-heading { font-size: 14px; line-height: 1.25; }
+.sd-workspace { margin: 5px 3px 0 4px; padding-bottom: 5px; font-size: 10.5px; line-height: 1.3; }
+.sd-summary { padding: 5px 4px 3px; font-size: 10.5px; line-height: 1.35; }
+.sd-scan-notes { margin: 0 4px 3px; font-size: 9.5px; line-height: 1.35; }
+.sd-tree { flex: 1 1 0; padding: 0 1px 8px 0; overscroll-behavior: contain; scrollbar-gutter: stable; }
+.sd-group { margin-top: 3px; }
+.sd-group-head { padding: 3px 4px 3px 2px; gap: 4px; font-size: 10.5px; line-height: 1.35; }
+.sd-group-items { gap: 1px; }
+.sd-service { display: grid; grid-template-columns: 8px minmax(0, 1fr); grid-template-areas: "dot name" ". path"; column-gap: 6px; row-gap: 0; align-items: start; border-radius: 6px; padding: 4px 7px 5px; line-height: 1.3; }
+.sd-service-dot { grid-area: dot; display: block; width: 6px; height: 6px; margin-top: 5px; border-radius: 50%; background: var(--sd-muted); flex: none; }
+.sd-service-dot-success { background: var(--sd-success); }
+.sd-service-dot-warn { background: var(--sd-warn); }
+.sd-service-dot-error { background: var(--sd-error); }
+.sd-service-dot-idle { background: var(--sd-muted); }
+.sd-service-name { grid-area: name; font-size: 11.5px; font-weight: 560; }
+.sd-service-path { grid-area: path; margin-top: 1px; font-size: 9.5px; line-height: 1.25; }
+.sd-detail { padding: 8px 10px 0 6px; }
+.sd-detail-head { gap: 7px 10px; }
+.sd-detail-title-wrap { flex: 1 1 160px; }
+.sd-detail-kicker { gap: 5px; }
+.sd-tech-badge { font-size: 9.5px; padding: 0 6px; line-height: 1.55; }
+.sd-removed-badge { font-size: 9.5px; padding: 0 6px; }
+.sd-detail-name { font-size: 14px; line-height: 1.25; }
+.sd-detail-path { margin-top: 1px; font-size: 10.5px; line-height: 1.3; }
+.sd-actions { gap: 4px; }
+.sd-btn { min-height: 25px; padding: 0 8px; border-radius: 6px; font-size: 10.5px; gap: 4px; }
+.sd-state-line { margin-top: 4px; min-height: 17px; gap: 7px; font-size: 10.5px; line-height: 1.3; }
+.sd-state-line .sd-status { font-size: 10.5px; }
+.sd-inline-note { font-size: 9.5px; }
+.sd-alert { margin: 5px 0 0; padding: 5px 7px; border-radius: 6px; font-size: 10.5px; line-height: 1.4; }
+.sd-command { margin: 5px 0 0; padding: 0; border-radius: 6px; }
+.sd-command-toggle { appearance: none; border: 0; background: transparent; color: var(--sd-muted); display: flex; align-items: center; gap: 5px; width: 100%; padding: 3px 8px; font: inherit; font-size: 10.5px; font-weight: 600; cursor: pointer; text-align: left; }
+.sd-command-toggle:hover { color: var(--sd-text); }
+.sd-command-toggle-label { flex: 1 1 auto; min-width: 0; }
+.sd-command-body { padding: 0 8px 6px; }
+.sd-command code { display: block; max-height: none; overflow: visible; font-size: 10.5px; line-height: 1.45; }
+.sd-hint-list { margin: 5px 0 0; gap: 3px 5px; }
+.sd-hint-list li { font-size: 9.5px; padding: 1px 5px; }
+.sd-log-head { padding: 0 1px 4px; gap: 5px 8px; flex: none; }
+.sd-log-title { gap: 6px; }
+.sd-log-title strong { font-size: 11px; }
+.sd-log-stats { font-size: 9.5px; }
+.sd-log-controls { gap: 2px; }
+.sd-toggle { min-height: 22px; padding: 0 6px; gap: 4px; font-size: 10px; }
+.sd-btn-quiet { min-height: 22px; padding: 0 6px; font-size: 10px; }
+.sd-log-viewport { flex: 1 1 0; min-height: 0; overflow: auto; overscroll-behavior: contain; scrollbar-gutter: stable; border-radius: 6px; font-size: 12.5px; line-height: 1.5; }
+.sd-log-line { grid-template-columns: 24px minmax(0, 1fr); column-gap: 6px; padding: 1px 8px; line-height: 1.5; }
+.sd-log-line:first-child { padding-top: 5px; }
+.sd-log-line:last-child { padding-bottom: 7px; }
+.sd-log-line.sd-log-stdout { grid-template-columns: minmax(0, 1fr); }
+.sd-log-stream { font-size: 9px; padding-top: 1px; opacity: 0.9; font-weight: 650; }
+.sd-log-text { white-space: pre-wrap; overflow-wrap: anywhere; word-break: break-word; }
+.sd-log-nowrap .sd-log-line { grid-template-columns: 24px max-content; width: max-content; min-width: 100%; }
+.sd-log-nowrap .sd-log-line.sd-log-stdout { grid-template-columns: max-content; }
+.sd-log-nowrap .sd-log-text { white-space: pre; overflow-wrap: normal; word-break: normal; }
+.sd-log-empty { min-height: 100%; padding: 18px; font-size: 11px; }
+.sd-log-foot { margin-top: 2px; padding: 0 1px 4px; font-size: 9px; line-height: 1.3; }
+.sd-log-time { color: var(--sd-muted); opacity: 0.78; font-variant-numeric: tabular-nums; }
+.sd-log-level { font-weight: 650; }
+.sd-log-level-debug { color: var(--sd-brand); }
+.sd-log-level-info { color: var(--sd-success); }
+.sd-log-level-warn { color: var(--sd-warn); }
+.sd-log-level-error { color: var(--sd-error); }
+.sd-log-level-trace { color: var(--sd-muted); }
+.sd-log-thread { color: var(--sd-ansi-cyan); }
+.sd-log-logger { color: var(--sd-warn); }
+.sd-log-stack { color: color-mix(in srgb, var(--sd-error) 82%, var(--sd-muted)); }
+.sd-log-truncated { color: var(--sd-warn); font-weight: 650; }
+@media (max-width: 640px) {
+  .sd-shell { grid-template-columns: minmax(148px, 42%) minmax(0, 1fr); }
+  .sd-resizer { display: none; }
+  .sd-sidebar { padding: 6px 0 4px 5px; }
+  .sd-detail { padding: 8px 6px 0 5px; }
+  .sd-actions { width: auto; }
+  .sd-detail-name { font-size: 13px; }
+  .sd-log-head { align-items: flex-start; }
+  .sd-log-controls { flex-wrap: wrap; }
+  .sd-log-viewport { font-size: 12px; }
+}
+/* The conversation view is narrower than the DSH window (the workspace
+   sidebar is outside it). Size against this panel, not the window, so a
+   saved 560px tree cannot squeeze the console on a ~650px panel. */
+@container sd-root (max-width: 760px) {
+  .sd-shell { grid-template-columns: minmax(148px, 42%) minmax(0, 1fr); }
+  .sd-resizer { display: none; }
+  .sd-sidebar { padding: 6px 0 4px 5px; }
+  .sd-detail { padding: 8px 6px 0 5px; }
+  .sd-actions { width: auto; }
+  .sd-detail-name { font-size: 13px; }
+  .sd-log-head { align-items: flex-start; }
+  .sd-log-controls { flex-wrap: wrap; }
+  .sd-log-viewport { font-size: 12px; }
+}
 `
 
     class UiError extends Error {
@@ -468,6 +572,188 @@ window.__ModuleLoader__.load({
       return tr(t, 'restart')
     }
 
+    const ANSI_COLORS = ['black', 'red', 'green', 'yellow', 'blue', 'magenta', 'cyan', 'white']
+    const ANSI_DEFAULT_STATE = Object.freeze({
+      fg: null, fgBright: false, bg: null, bgBright: false,
+      bold: false, dim: false, italic: false, underline: false, inverse: false, strike: false,
+    })
+    const ANSI_CONTROL_CHARS = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F-\u009F]/g
+    const ANSI_OTHER_ESCAPE = /\x1b(?:\[[0-?]*[ -\/]*[@-~]|\][^\x07]*(?:\x07|\x1b\\)|[@-_])/g
+    const PLAIN_STACK_LINE = /^\s*(?:(?:at\s+[\w$.<>/]+\()|(?:Caused by:|Suppressed:)|(?:\.\.\. \d+ more\b)|(?:(?:[A-Za-z_$][\w$]*\.)*[A-Z][\w$]*(?:Exception|Error|Throwable)\b))/
+    const LOG_LEVEL_CLASS = { TRACE: 'trace', DEBUG: 'debug', INFO: 'info', WARN: 'warn', WARNING: 'warn', ERROR: 'error', FATAL: 'error' }
+
+    function createAnsiState() {
+      return { ...ANSI_DEFAULT_STATE }
+    }
+
+    function hasAnsiStyle(state) {
+      return Boolean(state.fg || state.bg || state.bold || state.dim || state.italic
+        || state.underline || state.inverse || state.strike)
+    }
+
+    function ansiStyleKey(state) {
+      return [state.fg, state.fgBright ? 1 : 0, state.bg, state.bgBright ? 1 : 0,
+        state.bold ? 1 : 0, state.dim ? 1 : 0, state.italic ? 1 : 0,
+        state.underline ? 1 : 0, state.inverse ? 1 : 0, state.strike ? 1 : 0].join('|')
+    }
+
+    function ansiStyleObject(state) {
+      if (!hasAnsiStyle(state)) return null
+      const style = {}
+      const fgColor = state.fg ? `var(--sd-ansi-${state.fgBright ? 'bright-' : ''}${state.fg})` : null
+      const bgColor = state.bg ? `var(--sd-ansi-${state.bgBright ? 'bright-' : ''}${state.bg})` : null
+      if (state.inverse) {
+        style.color = bgColor || 'var(--sd-canvas)'
+        style.backgroundColor = fgColor || 'var(--sd-text)'
+      } else {
+        if (fgColor) style.color = fgColor
+        if (bgColor) {
+          style.backgroundColor = `color-mix(in srgb, ${bgColor} ${state.bgBright ? '38%' : '24%'}, transparent)`
+        }
+      }
+      if (state.bold) style.fontWeight = 650
+      if (state.dim) style.opacity = 0.68
+      if (state.italic) style.fontStyle = 'italic'
+      const decoration = []
+      if (state.underline) decoration.push('underline')
+      if (state.strike) decoration.push('line-through')
+      if (decoration.length) style.textDecoration = decoration.join(' ')
+      return style
+    }
+
+    function applySgr(state, params) {
+      const codes = params === '' ? [0] : params.split(';').map((part) => part === '' ? 0 : Number(part))
+      for (let index = 0; index < codes.length; index += 1) {
+        const code = codes[index]
+        if (!Number.isInteger(code)) continue
+        if (code === 38 || code === 48) {
+          const mode = codes[index + 1]
+          if (mode === 5) index += 2
+          else if (mode === 2) index += 4
+          continue
+        }
+        if (code === 0) Object.assign(state, ANSI_DEFAULT_STATE)
+        else if (code === 1) state.bold = true
+        else if (code === 2) state.dim = true
+        else if (code === 3) state.italic = true
+        else if (code === 4) state.underline = true
+        else if (code === 7) state.inverse = true
+        else if (code === 9) state.strike = true
+        else if (code === 22) { state.bold = false; state.dim = false }
+        else if (code === 23) state.italic = false
+        else if (code === 24) state.underline = false
+        else if (code === 27) state.inverse = false
+        else if (code === 29) state.strike = false
+        else if (code >= 30 && code <= 37) { state.fg = ANSI_COLORS[code - 30]; state.fgBright = false }
+        else if (code === 39) { state.fg = null; state.fgBright = false }
+        else if (code >= 40 && code <= 47) { state.bg = ANSI_COLORS[code - 40]; state.bgBright = false }
+        else if (code === 49) { state.bg = null; state.bgBright = false }
+        else if (code >= 90 && code <= 97) { state.fg = ANSI_COLORS[code - 90]; state.fgBright = true }
+        else if (code >= 100 && code <= 107) { state.bg = ANSI_COLORS[code - 100]; state.bgBright = true }
+      }
+    }
+
+    function sanitizeLogFragment(value) {
+      return String(value)
+        .replace(ANSI_OTHER_ESCAPE, '')
+        .replace(/\t/g, '    ')
+        .replace(ANSI_CONTROL_CHARS, '')
+    }
+
+    function parseAnsiSegments(value, initialState) {
+      const text = typeof value === 'string' ? value : String(value ?? '')
+      const state = { ...(initialState || ANSI_DEFAULT_STATE) }
+      const segments = []
+      const push = (raw, styleKey, style) => {
+        const fragment = sanitizeLogFragment(raw)
+        if (!fragment) return
+        const previous = segments[segments.length - 1]
+        if (previous && previous.styleKey === styleKey) previous.text += fragment
+        else segments.push({ text: fragment, style, styleKey })
+      }
+      const pattern = /\x1b\[([0-9;]{0,64})m/g
+      let lastIndex = 0
+      let hadSgr = false
+      let match
+      while ((match = pattern.exec(text)) !== null) {
+        push(text.slice(lastIndex, match.index), ansiStyleKey(state), ansiStyleObject(state))
+        applySgr(state, match[1])
+        hadSgr = true
+        lastIndex = pattern.lastIndex
+      }
+      push(text.slice(lastIndex), ansiStyleKey(state), ansiStyleObject(state))
+      return { segments, state, hadSgr }
+    }
+
+    function addPlainToken(tokens, start, end, className, priority) {
+      if (end > start) tokens.push({ start, end, className, priority })
+    }
+
+    function plainLogParts(value) {
+      const text = sanitizeLogFragment(value)
+      if (PLAIN_STACK_LINE.test(text)) return [{ text, className: 'sd-log-stack' }]
+      const tokens = []
+      const timestamp = /^\s*\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2}(?:[.,]\d{1,6})?/.exec(text)
+        || /^\s*\d{2}:\d{2}:\d{2}(?:[.,]\d{1,6})?/.exec(text)
+      if (timestamp) {
+        const leading = timestamp[0].search(/\S/)
+        addPlainToken(tokens, timestamp.index + leading, timestamp.index + timestamp[0].length, 'sd-log-time', 5)
+      }
+      for (const match of text.matchAll(/\[(TRACE|DEBUG|INFO|WARN|WARNING|ERROR|FATAL)\]/g)) {
+        addPlainToken(tokens, match.index, match.index + match[0].length,
+          'sd-log-level sd-log-level-' + LOG_LEVEL_CLASS[match[1]], 4)
+      }
+      for (const match of text.matchAll(/\b(TRACE|DEBUG|INFO|WARN|WARNING|ERROR|FATAL)\b/g)) {
+        addPlainToken(tokens, match.index, match.index + match[0].length,
+          'sd-log-level sd-log-level-' + LOG_LEVEL_CLASS[match[1]], 3)
+      }
+      for (const match of text.matchAll(/\[(?!TRACE\]|DEBUG\]|INFO\]|WARN\]|WARNING\]|ERROR\]|FATAL\])[^\]\n]{1,64}\]/g)) {
+        addPlainToken(tokens, match.index, match.index + match[0].length, 'sd-log-thread', 2)
+      }
+      for (const match of text.matchAll(/\b(?:[A-Za-z_$][\w$]*\.){2,}[A-Za-z_$][\w$]*\b/g)) {
+        addPlainToken(tokens, match.index, match.index + match[0].length, 'sd-log-logger', 1)
+      }
+      tokens.sort((a, b) => a.start - b.start || b.priority - a.priority)
+      const chosen = []
+      let cursor = 0
+      for (const token of tokens) {
+        if (token.end <= cursor) continue
+        const start = Math.max(token.start, cursor)
+        if (start >= token.end) continue
+        chosen.push({ start, end: token.end, className: token.className })
+        cursor = token.end
+      }
+      const parts = []
+      let index = 0
+      for (const token of chosen) {
+        if (token.start > index) parts.push({ text: text.slice(index, token.start), className: '' })
+        parts.push({ text: text.slice(token.start, token.end), className: token.className })
+        index = token.end
+      }
+      if (index < text.length) parts.push({ text: text.slice(index), className: '' })
+      return parts.length > 0 ? parts : [{ text, className: '' }]
+    }
+
+    function buildLogParts(entries) {
+      const rows = []
+      const states = { stdout: createAnsiState(), stderr: createAnsiState() }
+      for (const entry of entries) {
+        if (entry.stream !== 'stdout' && entry.stream !== 'stderr') {
+          rows.push({ entry, parts: plainLogParts(entry.text) })
+          continue
+        }
+        const inherited = hasAnsiStyle(states[entry.stream])
+        const parsed = parseAnsiSegments(entry.text, states[entry.stream])
+        states[entry.stream] = parsed.state
+        const useAnsi = parsed.hadSgr || inherited
+        const parts = useAnsi
+          ? parsed.segments.map((segment) => ({ text: segment.text, className: 'sd-log-ansi', style: segment.style }))
+          : plainLogParts(entry.text)
+        rows.push({ entry, parts })
+      }
+      return rows
+    }
+
     function useLocaleRevision(localeService) {
       const [, setRevision] = useState(0)
       useEffect(() => {
@@ -496,6 +782,10 @@ window.__ModuleLoader__.load({
       const [collapsed, setCollapsed] = useState(() => new Set())
       const [width, setWidth] = useState(readWidth)
       const [dragging, setDragging] = useState(false)
+      const [commandOpen, setCommandOpen] = useState(false)
+      const [wrapLines, setWrapLines] = useState(true)
+      const rootRef = useRef(null)
+      const treeRef = useRef(null)
       const logViewportRef = useRef(null)
       const resizeStartRef = useRef(null)
       const reactId = useId()
@@ -592,9 +882,15 @@ window.__ModuleLoader__.load({
       }, [sessionId, selectedId, catalogReady, logResetToken])
 
       useEffect(() => {
-        if (!follow || logOwnerId !== selectedId) return
+        if (!follow || logOwnerId !== selectedId) return undefined
         const viewport = logViewportRef.current
-        if (viewport) viewport.scrollTop = viewport.scrollHeight
+        if (!viewport) return undefined
+        const stick = () => { viewport.scrollTop = viewport.scrollHeight }
+        stick()
+        if (typeof ResizeObserver === 'undefined') return undefined
+        const observer = new ResizeObserver(stick)
+        observer.observe(viewport)
+        return () => observer.disconnect()
       }, [logs, follow, selectedId, logOwnerId])
 
       useEffect(() => {
@@ -603,7 +899,49 @@ window.__ModuleLoader__.load({
         setLogMeta(DEFAULT_LOG_META)
         setActionError(null)
         setPollError(null)
+        setCommandOpen(false)
       }, [selectedId])
+
+      useEffect(() => {
+        const root = rootRef.current
+        if (!root || typeof root.addEventListener !== 'function') return undefined
+        const guard = (event) => {
+          const target = event.target
+          const scrollable = target && typeof target.closest === 'function'
+            ? target.closest('.sd-tree, .sd-log-viewport')
+            : null
+          if (!scrollable) {
+            event.preventDefault()
+            event.stopPropagation()
+          }
+        }
+        root.addEventListener('wheel', guard, { passive: false })
+        return () => root.removeEventListener('wheel', guard)
+      }, [])
+
+      useEffect(() => {
+        const elements = [treeRef.current, logViewportRef.current]
+          .filter((element) => element && typeof element.addEventListener === 'function')
+        const cleanup = elements.map((element) => {
+          const guard = (event) => {
+            const verticalMax = element.scrollHeight - element.clientHeight
+            const horizontalMax = element.scrollWidth - element.clientWidth
+            const atVerticalEdge = verticalMax <= 0
+              ? event.deltaY !== 0
+              : ((event.deltaY < 0 && element.scrollTop <= 0)
+                || (event.deltaY > 0 && element.scrollTop >= verticalMax - 1))
+            const atHorizontalEdge = horizontalMax <= 0
+              ? event.deltaX !== 0
+              : ((event.deltaX < 0 && element.scrollLeft <= 0)
+                || (event.deltaX > 0 && element.scrollLeft >= horizontalMax - 1))
+            if (atVerticalEdge || atHorizontalEdge) event.preventDefault()
+            event.stopPropagation()
+          }
+          element.addEventListener('wheel', guard, { passive: false })
+          return () => element.removeEventListener('wheel', guard)
+        })
+        return () => cleanup.forEach((dispose) => dispose())
+      }, [catalogReady, selectedId])
 
       useEffect(() => {
         if (!dragging) return undefined
@@ -646,8 +984,9 @@ window.__ModuleLoader__.load({
       const canStart = Boolean(selected) && !busy && !removed && !selectedActive && !missing
       const canStop = Boolean(selected) && !busy && selectedActive
       const canRestart = Boolean(selected) && !busy && !removed && !missing && (selectedStatus === 'running' || selectedStatus === 'starting' || selectedStatus === 'exited' || selectedStatus === 'stopped')
-      const visibleLogs = logOwnerId === selectedId ? logs : []
+      const visibleLogs = logOwnerId === selectedId ? logs : EMPTY_LOGS
       const visibleLogMeta = logOwnerId === selectedId ? logMeta : DEFAULT_LOG_META
+      const visibleLogRows = useMemo(() => buildLogParts(visibleLogs), [visibleLogs, logOwnerId, selectedId])
       const visibleActionError = actionError && actionError.serviceId === selectedId ? actionError.error : null
       const visiblePollError = pollError && pollError.serviceId === selectedId ? pollError.error : null
       const activeCount = services.filter((service) => activeState(states[service.id])).length
@@ -673,6 +1012,7 @@ window.__ModuleLoader__.load({
         setLogOwnerId(null)
         setLogMeta(DEFAULT_LOG_META)
         setFollow(true)
+        setCommandOpen(false)
         setActionError(null)
         setPollError(null)
       }
@@ -742,7 +1082,6 @@ window.__ModuleLoader__.load({
         h('div', { className: 'sd-side-head' },
           h('div', { className: 'sd-side-title' },
             h('h2', { className: 'sd-heading' }, tr(t, 'heading')),
-            h('p', { className: 'sd-subtitle' }, tr(t, 'subtitle')),
           ),
           h('button', {
             type: 'button',
@@ -772,7 +1111,7 @@ window.__ModuleLoader__.load({
           h('p', null, tr(t, 'empty')),
           h('p', null, tr(t, 'emptyHint')),
         ) : null,
-        catalog && services.length > 0 ? h('div', { className: 'sd-tree', role: 'navigation', 'aria-label': tr(t, 'treeLabel') },
+        catalog && services.length > 0 ? h('div', { className: 'sd-tree', ref: treeRef, role: 'navigation', 'aria-label': tr(t, 'treeLabel') },
           groups.map((group) => {
             const open = !collapsed.has(group.key)
             return h('section', { key: group.key, className: 'sd-group' },
@@ -798,16 +1137,12 @@ window.__ModuleLoader__.load({
                     className: 'sd-service' + (isSelected ? ' sd-service-selected' : ''),
                     onClick: () => selectService(service.id),
                     'aria-current': isSelected ? 'true' : undefined,
-                    'aria-label': service.name,
+                    'aria-label': `${service.name} · ${stateLabel(t, state)}`,
+                    title: `${service.name} · ${stateLabel(t, state)}`,
                   },
-                  h('div', { className: 'sd-service-name', title: service.name }, service.name),
-                  h('div', { className: 'sd-service-path', title: service.relativePath }, service.relativePath),
-                  h('div', { className: 'sd-service-state' },
-                    h('span', { className: 'sd-status sd-status-' + tone },
-                      h('span', { className: 'sd-dot', 'aria-hidden': 'true' }),
-                      stateLabel(t, state),
-                    ),
-                  ),
+                  h('span', { className: 'sd-service-dot sd-service-dot-' + tone, 'aria-hidden': 'true' }),
+                  h('span', { className: 'sd-service-name' }, service.name),
+                  h('span', { className: 'sd-service-path' }, service.relativePath),
                   )
                 }),
               ) : null,
@@ -889,15 +1224,24 @@ window.__ModuleLoader__.load({
           ) : null,
           visibleActionError ? h('div', { className: 'sd-alert', role: 'alert' }, errorText(t, visibleActionError)) : null,
           visiblePollError ? h('div', { className: 'sd-alert sd-alert-warn', role: 'status' }, errorText(t, visiblePollError)) : null,
-          h('div', { className: 'sd-command' },
-            h('p', { className: 'sd-command-label' }, tr(t, 'command')),
-            h('code', null, selected.command),
-            h('p', { className: 'sd-command-hint' }, tr(t, 'commandHint')),
+          h('div', { className: 'sd-command' + (commandOpen ? ' is-open' : '') },
+            h('button', {
+              type: 'button',
+              className: 'sd-command-toggle',
+              'aria-expanded': commandOpen,
+              onClick: () => setCommandOpen((value) => !value),
+              title: selected.command,
+            },
+              h(ChevronIcon, { open: commandOpen }),
+              h('span', { className: 'sd-command-toggle-label' }, tr(t, 'command')),
+            ),
+            commandOpen ? h('div', { className: 'sd-command-body' },
+              h('code', null, selected.command),
+              selected.hints && selected.hints.length > 0 ? h('ul', { className: 'sd-hint-list', 'aria-label': tr(t, 'hints') },
+                selected.hints.map((hint) => h('li', { key: hint }, hintKeys[hint] ? tr(t, hintKeys[hint]) : hint)),
+              ) : null,
+            ) : null,
           ),
-          selected.hints && selected.hints.length > 0 ? h('ul', { className: 'sd-hint-list', 'aria-label': tr(t, 'hints') },
-            selected.hints.map((hint) => h('li', { key: hint }, hintKeys[hint] ? tr(t, hintKeys[hint]) : hint)),
-          ) : null,
-          h('div', { className: 'sd-detail-spacer' }),
           h('div', { className: 'sd-log-head' },
             h('div', { className: 'sd-log-title' },
               h('strong', null, tr(t, 'logTitle')),
@@ -908,8 +1252,18 @@ window.__ModuleLoader__.load({
                 type: 'button',
                 className: 'sd-toggle' + (follow ? ' is-on' : ''),
                 'aria-pressed': follow,
+                'aria-label': follow ? tr(t, 'pauseFollow') : tr(t, 'resumeFollow'),
+                title: follow ? tr(t, 'pauseFollow') : tr(t, 'resumeFollow'),
                 onClick: () => setFollow((value) => !value),
-              }, h('span', { className: 'sd-follow-mark', 'aria-hidden': 'true' }), tr(t, 'follow')),
+              }, h('span', { className: 'sd-follow-mark', 'aria-hidden': 'true' }), follow ? tr(t, 'follow') : tr(t, 'resumeFollow')),
+              h('button', {
+                type: 'button',
+                className: 'sd-toggle' + (wrapLines ? ' is-on' : ''),
+                'aria-pressed': wrapLines,
+                'aria-label': tr(t, 'wrap'),
+                title: tr(t, 'wrap'),
+                onClick: () => setWrapLines((value) => !value),
+              }, tr(t, 'wrap')),
               h('button', {
                 type: 'button',
                 className: 'sd-btn sd-btn-quiet',
@@ -919,7 +1273,7 @@ window.__ModuleLoader__.load({
             ),
           ),
           h('div', {
-            className: 'sd-log-viewport',
+            className: 'sd-log-viewport' + (wrapLines ? '' : ' sd-log-nowrap'),
             ref: logViewportRef,
             role: 'region',
             'aria-label': tr(t, 'logTitle'),
@@ -928,10 +1282,27 @@ window.__ModuleLoader__.load({
           },
           visibleLogs.length === 0
             ? h('div', { className: 'sd-log-empty' }, tr(t, 'logEmpty'))
-            : visibleLogs.map((entry) => h('div', { key: entry.seq, className: 'sd-log-line sd-log-' + entry.stream },
-              h('span', { className: 'sd-log-stream', 'aria-label': streamLabel(entry.stream), title: streamLabel(entry.stream) }, STREAM_SHORT[entry.stream] || 'SYS'),
-              h('span', { className: 'sd-log-text' }, (entry.text === '' ? '\u00A0' : entry.text) + (entry.truncated ? ' …' : '')),
-            )),
+            : visibleLogRows.map(({ entry, parts }) => h('div', {
+              key: entry.seq,
+              className: 'sd-log-line sd-log-' + entry.stream + (entry.stream === 'stdout' ? ' sd-log-stdout' : ''),
+            },
+            entry.stream !== 'stdout' ? h('span', {
+              className: 'sd-log-stream',
+              'aria-label': streamLabel(entry.stream),
+              title: streamLabel(entry.stream),
+            }, STREAM_SHORT[entry.stream] || 'SYS') : null,
+            h('span', { className: 'sd-log-text' },
+              parts.length === 0
+                ? '\u00A0'
+                : parts.map((part, index) => h('span', {
+                  key: index,
+                  className: part.className || undefined,
+                  style: part.style || undefined,
+                }, part.text === '' ? '\u00A0' : part.text)),
+              entry.truncated && !String(entry.text || '').endsWith(' …')
+                ? h('span', { className: 'sd-log-truncated' }, ' …')
+                : null,
+            ))),
           ),
           h('div', { className: 'sd-log-foot' },
             tr(t, 'logLimit', { entries: logLimit.entries || DEFAULT_LIMIT.entries, kb }),
@@ -940,7 +1311,13 @@ window.__ModuleLoader__.load({
         )
       }
 
-      return h('div', { className: 'sd-root' },
+      return h('div', {
+        className: 'sd-root',
+        ref: rootRef,
+        'data-conversation-composer-overlay': '',
+        'data-conversation-overscroll': 'none',
+        'data-conversation-scroll-anchor': 'none',
+      },
         h('style', null, CSS),
         h('div', {
           className: 'sd-shell' + (dragging ? ' sd-resizing' : ''),
@@ -982,6 +1359,11 @@ window.__ModuleLoader__.load({
         errorText,
         hintKeys,
         dictionaries: { zh, en },
+        createAnsiState,
+        parseAnsiSegments,
+        buildLogParts,
+        plainLogParts,
+        sanitizeLogFragment,
       }),
     }
   },

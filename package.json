@@ -1,6 +1,6 @@
 {
   "name": "dsh-plugin-service-deck",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "private": false,
   "description": "Services workbench for DeepSeek Harness: static project discovery and isolated local service processes for the current session workspace.",
   "type": "module",
@@ -24,6 +24,7 @@
   ],
   "scripts": {
     "test": "node --test test/*.test.js",
+    "test:ui": "node --test test/ui-browser.test.js",
     "check": "node scripts/check.js"
   },
   "repository": {

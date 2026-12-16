@@ -30,18 +30,26 @@ test('log chunks preserve partial lines, split stdout/stderr, and flush on exit'
   assert.equal(store.snapshot(0).entries.at(-1).stream, 'stdout')
 })
 
-test('log text strips ANSI, normalizes line endings/control characters, and truncates one huge line', () => {
+test('log text preserves safe SGR across chunks, strips other escapes/control characters, and truncates one huge line', () => {
   const store = new BoundedLogStore({ maxEntries: 10, maxBytes: 4096, maxLineBytes: 40 })
   store.appendChunk('stdout', '\u001b[31mred\u001b[0m\r\nnext\tcol\u0007')
   store.flush('stdout')
-  assert.equal(cleanLogText('\u001b[32mgreen\u001b[0m\r\n'), 'green\n')
+  assert.equal(cleanLogText('\u001b[32mgreen\u001b[0m\r\n'), '\u001b[32mgreen\u001b[0m\n')
+  assert.equal(cleanLogText('\u001b[1;33mbold\u001b[0m \u001b[91mbright\u001b[0m'), '\u001b[1;33mbold\u001b[0m \u001b[91mbright\u001b[0m')
+  assert.equal(cleanLogText('\u001b]0;window title\u0007before\u001b[2Kafter\u0007'), 'beforeafter')
+  assert.equal(cleanLogText('keep\u001b[38;5;196mextended\u001b[0m'), 'keep\u001b[38;5;196mextended\u001b[0m')
   const entries = store.snapshot(0).entries
   assert.equal(entries.length, 2)
-  assert.equal(entries[0].text, 'red')
+  assert.equal(entries[0].text, '\u001b[31mred\u001b[0m')
   assert.equal(entries[1].text, 'next    col')
   const huge = store.append('stderr', 'x'.repeat(1000))
   assert.equal(huge.truncated, true)
   assert.ok(Buffer.byteLength(huge.text, 'utf8') <= 40)
+
+  const split = new BoundedLogStore({ maxEntries: 10, maxBytes: 4096, maxLineBytes: 200 })
+  split.appendChunk('stdout', 'before \u001b[3')
+  split.appendChunk('stdout', '2mgreen\u001b[0m after\n')
+  assert.equal(split.snapshot(0).entries[0].text, 'before \u001b[32mgreen\u001b[0m after')
 })
 
 test('clear empties entries and partial lines but keeps monotonically increasing sequence numbers', () => {

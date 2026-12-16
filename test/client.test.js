@@ -25,6 +25,7 @@ async function loadClient() {
     },
     useEffect() {},
     useId() { return 'test' },
+    useMemo(factory) { return factory() },
     useRef(value) { return { current: value } },
     useState(value) { return [typeof value === 'function' ? value() : value, () => {}] },
   }
@@ -145,4 +146,55 @@ test('client helpers preserve grouping, status tones, width bounds, and localiza
       assert.equal(typeof helpers.dictionaries[language][hint], 'string', `${language} ${hint}`)
     }
   }
+})
+
+test('ANSI log parsing is stateful per stream, strips unsafe controls, and keeps the visible text', async () => {
+  const { plugin } = await loadClient()
+  const helpers = plugin.__test
+  const first = helpers.parseAnsiSegments('\u001b[31mred\u001b[0m plain', helpers.createAnsiState())
+  assert.equal(first.segments.map((segment) => segment.text).join(''), 'red plain')
+  assert.equal(first.segments[0].style.color, 'var(--sd-ansi-red)')
+  assert.equal(first.segments[1].style, null)
+  assert.equal(first.state.fg, null)
+
+  const bright = helpers.parseAnsiSegments('\u001b[1;92mbright\u001b[0m', helpers.createAnsiState())
+  assert.equal(bright.segments[0].style.color, 'var(--sd-ansi-bright-green)')
+  assert.equal(bright.segments[0].style.fontWeight, 650)
+  assert.equal(helpers.parseAnsiSegments('\u001b[0mx', { ...helpers.createAnsiState(), fg: 'red' }).segments[0].style, null)
+  assert.equal(helpers.parseAnsiSegments('\u001b[38;5;196mextended\u001b[0m', helpers.createAnsiState()).segments[0].style, null)
+  assert.equal(helpers.sanitizeLogFragment('\u001b]0;title\u0007safe\u0000\u001b[2K'), 'safe')
+
+  const rows = helpers.buildLogParts([
+    { seq: 1, stream: 'stdout', text: '\u001b[31mred-start' },
+    { seq: 2, stream: 'stderr', text: 'plain-stderr' },
+    { seq: 3, stream: 'stdout', text: 'still-red' },
+    { seq: 4, stream: 'system', text: '\u001b[32msystem-must-not-inherit' },
+  ])
+  assert.equal(rows[0].parts[0].style.color, 'var(--sd-ansi-red)')
+  assert.equal(rows[1].parts[0].style, undefined)
+  assert.equal(rows[2].parts[0].style.color, 'var(--sd-ansi-red)')
+  assert.equal(rows[3].parts[0].style, undefined)
+  assert.equal(rows[3].parts[0].text, 'system-must-not-inherit')
+})
+
+test('plain Spring Boot and Maven lines get timestamp, thread, level, logger, and stack styling without changing text', async () => {
+  const { plugin } = await loadClient()
+  const helpers = plugin.__test
+  const line = '04:03:51.495 [restartedMain] DEBUG c.s.t.f.c.Mapper - SELECT id FROM orders WHERE id = ?'
+  const parts = helpers.plainLogParts(line)
+  assert.equal(parts.map((part) => part.text).join(''), line)
+  const find = (className) => parts.find((part) => part.className.split(' ').includes(className))
+  assert.equal(find('sd-log-time').text, '04:03:51.495')
+  assert.equal(find('sd-log-thread').text, '[restartedMain]')
+  assert.equal(find('sd-log-level-debug').text, 'DEBUG')
+  assert.equal(find('sd-log-logger').text, 'c.s.t.f.c.Mapper')
+  for (const level of ['INFO', 'WARN', 'ERROR']) {
+    const lineParts = helpers.plainLogParts(`04:03:51.495 [main] ${level} c.e.Service - message`)
+    assert.equal(lineParts.find((part) => part.className.split(' ').includes('sd-log-level-' + level.toLowerCase())).text, level)
+  }
+  assert.equal(helpers.plainLogParts('java.lang.IllegalStateException: boom')[0].className, 'sd-log-stack')
+  assert.equal(helpers.plainLogParts('    at c.e.OrderService.run(OrderService.java:42)')[0].className, 'sd-log-stack')
+  const maven = helpers.plainLogParts('[INFO] BUILD SUCCESS')
+  assert.equal(maven[0].text, '[INFO]')
+  assert.ok(maven[0].className.includes('sd-log-level-info'))
 })

@@ -6,7 +6,7 @@ DeepSeek Harness（DSH）的本地服务工作台。它在当前会话的**原�
 - 插件显示名：**服务** / **Services**
 - GitHub 仓库名：`dsh-plugin-service-deck`
 - 运行版本验证：DSH `0.3.0-rc.3`、Node `20.19.5`
-- 当前版本：`0.1.1`
+- 当前版本：`0.1.2`
 
 ## 功能
 
@@ -28,6 +28,18 @@ DeepSeek Harness（DSH）的本地服务工作台。它在当前会话的**原�
 - Node 每个 package 只列一个默认应用入口，优先 `dev`，其次 `start`、`serve` 等。工作区聚合转发脚本、组件库导出构建脚本、Storybook 库脚本和测试/构建脚本不列；真实的 Vue/Vite 应用、单项目、Electron 应用以及独立的配套前端包保留各自入口。
 - 过滤明确的非应用路径与辅助项目，如 `tests`、`docs/benchmarks`、`examples`、`mock`、`playground`、显式 `IsTestProject` 和更新辅助项目；不会因为 `src/main/java` 下存在 `example` / `demo` 包或 `DemoApplication` 类名而误删真实启动类。
 
+### 0.1.2 布局与日志
+
+- 视图按 DSH 宿主可见区域占满：根节点带原生 `data-conversation-composer-overlay` 标记，CSS 高度为 `100%`、`box-sizing: border-box`，并用 `padding-bottom: calc(var(--dsh-composer-height, 152px) + 8px)` 为浮动输入框预留位置。视图不会遮挡输入框，也不会因内容撑开外层 `auto` scroll port。
+- 左侧服务树与右侧控制台是仅有的两个滚动区域，工具栏固定；删除了造成巨大空白的 `sd-detail-spacer`。左侧使用紧凑行和状态点，同名服务通过相对路径区分。
+- 启动命令默认折叠。日志工具栏提供跟随/继续跟随、换行、清空；控制台直接填满剩下的高度，自动跟随底部最新行，窗口或输入框高度变化时仍保持贴底。
+- 日志支持安全的 ANSI SGR（基础 8/16 色、亮色、重置、粗体/斜体/下划线等），按 `stdout` / `stderr` 分别维持样式状态，`system` 行不继承；不支持或危险的 ANSI 控制序列被清理。`stderr`、异常堆栈与普通 Spring Boot/Maven 日志都有语义着色，时间戳弱化，线程、logger、DEBUG/INFO/WARN/ERROR 使用不同颜色。日志只渲染为 React 文本节点，不使用 HTML 注入；复制文本时不包含 UI 标签。
+- 控制台字号 12–13px，等宽排版；不再为每个 stdout 行重复显示 `OUT`，只保留 `ERR` / `SYS` 标记。截断提示保留。
+- 日志解析与行渲染使用 `useMemo` 按日志数组缓存，350ms 状态轮询且没有新日志时不会重复解析全部 2000 行。
+- 样式通过带 fallback 的本地颜色变量引用 DSH 主题 token；本机安装版核对到的 `--dsw-alias-*` token 均存在，缺失时仍会回退到可见的系统色/保底色。
+- 子进程不再被插件强制设置 `FORCE_COLOR=0` / `NO_COLOR=1`。默认在管道中设置 `FORCE_COLOR=1` 与 `CLICOLOR_FORCE=1`，让常用工具/Node `util.styleText` 等输出颜色；如果父环境已有 `NO_COLOR`、`FORCE_COLOR=0`、`CLICOLOR=0`、`CLICOLOR_FORCE=0`、`NODE_DISABLE_COLORS` 或 `TERM=dumb`，插件不覆盖用户的显式偏好。
+- 左右栏响应按插件自己的容器宽度（`.sd-root` 上的容器查询）判断，而不是 DSH 整窗宽度；实际服务区比窗口窄（例如扣掉 280px 工作区侧栏）。常规布局还会把左栏上限限制为 `calc(100% - 280px)`，保证保存过的宽树宽不会把控制台挤到不可用；容器窄于 760px 时自动切换为两列固定比例并隐藏拖拽条。
+
 ## 安装与启用
 
 本仓库不自动安装到任何 DSH 配置，也不发布或推送。
@@ -45,7 +57,7 @@ DeepSeek Harness（DSH）的本地服务工作台。它在当前会话的**原�
 
 ```sh
 npm pack
-dsh plugin add ./dsh-plugin-service-deck-0.1.1.tgz
+dsh plugin add ./dsh-plugin-service-deck-0.1.2.tgz
 ```
 
 后一条命令来自 DSH 内置插件文档。本次开发**没有实际执行安装**，没有改动用户的 DSH profile 或插件配置，也没有把本插件安装到本机 DSH；安装后需要在 DSH 的插件界面确认/启用，并在新会话中查看效果。
@@ -162,26 +174,37 @@ Windows 的进程树清理使用 `taskkill /PID <pid> /T /F`，但本机没有 W
 
 ## 测试与验证
 
-本仓库无第三方依赖，测试使用 Node 内置 `node:test`。全部测试只在本项目的 `.test-tmp/` 内创建临时工程，测试结束会删除；不会启动用户实际工程，也不会修改用户 DSH 配置。Spring Boot 测试强制 `-o` 离线模式，并用 fixture 自己的 `-gs` 与 `-s` 设置隔离用户 Maven 设置，只读取本机 Maven 缓存。
+本仓库运行时无第三方依赖，测试使用 Node 内置 `node:test`。全部测试只在本项目的 `.test-tmp/` 内创建临时工程，测试结束会删除；不会启动用户实际工程，也不会修改用户 DSH 配置。Spring Boot 测试强制 `-o` 离线模式，并用 fixture 自己的 `-gs` 与 `-s` 设置隔离用户 Maven 设置，只读取本机 Maven 缓存。
+
+浏览器预览是可选测试依赖：`playwright-core` 与 React 18 UMD 只安装到 `.test-tmp/ui-preview-deps`，由 `.gitignore` 忽略，不会进入运行包。临时依赖或本机 Chrome 不存在时，`npm test` 中的浏览器用例会明确 skip；准备工作如下：
+
+```sh
+npm install --prefix .test-tmp/ui-preview-deps --no-save --ignore-scripts playwright-core@1.56.1 react@18.3.1 react-dom@18.3.1
+npm run test:ui
+```
+
+预览直接加载本目录的 `client.js`，用真实 React 18 根组件、真实 CSS 和真实 log parsing 渲染；只 mock Host 的 `fetch`/状态。测试宿主按本机 DSH 的 `ConversationRoot` 规则复刻默认 `flex: 1 0 auto` 与 `:has([data-conversation-composer-overlay])` 约束，并用固定的 `--dsh-composer-height: 152px` 浮动输入框覆盖层验证预留高度。全部服务名、路径、命令和日志都是通用合成数据。默认使用 `/Applications/Google Chrome.app/Contents/MacOS/Google Chrome`，可用环境变量 `DSH_UI_PREVIEW_CHROME` 覆盖。每次运行生成 `.test-tmp/ui-preview/screenshots/`（1000×744 明/暗、ANSI/普通日志、640×744 窄屏、650×744 且保存 560px 树宽、800×560 矮窗与 800×560 保存 560px 树宽）和 `.test-tmp/ui-preview/report.json`，截图保留供人工查看。
 
 ```sh
 npm run check
 npm test
+npm run test:ui
 npm pack --dry-run
 ```
 
 验证范围：
 
 - **扫描器**：Maven 多模块 + 父 wrapper + 多个真实启动类（注解、`SpringApplication.run`、`SpringApplicationBuilder`）；同文件工具 `main`、注释/字符串伪证据、只有 Boot 模块上下文但没有启动证据的 `main` 均排除；`com.example.demo` 包与 `DemoApplication` 不被名称误杀；Gradle 多项目与多主类参数；Node 默认入口选择、workspace 聚合转发过滤、非 private 导出组件库与 `vite build --watch` 过滤、带 `index.html` 的 Storybook 应用保留；Python/Go/Rust/.NET/PHP/Ruby 的非应用路径过滤；显式 `IsTestProject` 与更新辅助项目过滤；依赖/构建/链接/外链 wrapper/外链 venv 跳过；扫描不执行脚本；缺工具标记。
-- **真实进程**：两个 Node 服务并行、stdout/stderr 不串、独立停止、重启新 PID 与新日志 epoch；相同服务在两个 scope 隔离；父进程退出后忽略 TERM 且断开 stdio 的子进程被确认清理；忽略 TERM 的 leader 被升级 SIGKILL；无法确认停止时拒绝重启；临时 Java 类目录清理。
+- **真实进程**：两个 Node 服务并行、stdout/stderr 不串、独立停止、重启新 PID 与新日志 epoch；相同服务在两个 scope 隔离；父进程退出后忽略 TERM 且断开 stdio 的子进程被确认清理；忽略 TERM 的 leader 被升级 SIGKILL；无法确认停止时拒绝重启；临时 Java 类目录清理。新增真实 Node 子进程颜色测试：默认管道输出保留 ANSI SGR、`NO_COLOR` / `FORCE_COLOR=0` 的父偏好被尊重、颜色环境不会覆盖显式值。
 - **Host / API**：同一工作区不同会话共享运行状态并能互相停止；不同工作区隔离；前端传路径/命令/工作区 ID/额外字段被拒绝；运行中服务被移除后保留已移除记录且只能停止/日志；无已知服务 ID 不执行。
 - **真实端到端**：普通 Java `main` 与 `npm run dev` 同时启动、日志隔离、独立停止；本机 Maven 3.9.11 / JDK 17 离线缓存中的真实多模块 Spring Boot 3.5.11 样例编译、启动并输出标记（缓存不完整时该测试会跳过）。
+- **真实浏览器预览**：在 Chrome/Playwright 下渲染真实 `client.js` React 组件，检查根标记、三个宿主 scroll 容器为 `scrollHeight === clientHeight`、实际宿主 `scrollBody` 高度（不只是 `.viewArea`）、服务树和日志各自滚动、工具栏固定、日志底部可见且避开浮动输入框、命令折叠、follow 暂停/恢复、换行开关、服务切换隔离、ANSI/普通日志的着色、截断提示与无重复 `OUT`。同时验证 640px 窄屏、650px 面板恢复 560px 旧树宽（容器查询生效）、800px 面板恢复 560px 树宽时按 shell 宽度封顶、拖动分隔条加宽左栏后日志仍完整可见，以及去掉根标记时宿主恢复默认 flex 规则。
 - **UI 挂载契约**：浏览器模块 id、单次 `conversation.view` 注册、`service-deck` id、order `20`、中英文 label、未注册 `views.actions` 或 header 注入点；词典与纯函数边界。
 - **打包**：`npm pack --dry-run --json` 检查运行文件、locale、icon、README、LICENSE 打包，测试和 `.test-tmp` 不打包。
 
 ### 未验证项
 
-- 没有把插件安装到本机用户的 DSH profile，也没有在已连接的 DSH GUI 内真实渲染“服务”页。因此亮/暗主题的实际视觉、拖拽手感和真实会话切换后的 UI 效果未做截图级验证；原生 slot/标签挂载契约已通过实时 Slot 检查和客户端契约测试确认。
+- 没有把插件安装到本机用户的 DSH profile，也没有在已连接的 DSH GUI 内真实渲染“服务”页。亮/暗主题、拖拽、窄屏和保存树宽已在浏览器测试宿主中用真实 `client.js` 做了截图级验证，但不是对运行中 DSH GUI 的端到端截图；原生 slot/标签挂载契约已通过实时 Slot 检查和客户端契约测试确认。
 - Gradle、Go、Rust、.NET、PHP、Ruby 只有静态发现/命令构造的 fixture 测试；本机缺少 Gradle、Go、.NET、PHP/Composer，未对这些语言做真实启动端到端验证。普通 Java、npm 与 Maven Spring Boot 已真实运行。
 - Windows 未实测；限制如上一节。
 - 真实 Maven 多模块 Spring Boot 测试使用本机缓存存在的完整版本；若本机缓存没有满足测试检查的版本，测试会自动跳过而不是下载。
@@ -194,12 +217,13 @@ npm pack --dry-run
 | `lib/scanner.js` | 只读静态扫描与语言/框架发现，保留 Host 内部 `launch` 计划 |
 | `lib/parsers.js` | 轻量 XML/POM、Java main、Cargo 解析器（无第三方依赖） |
 | `lib/process-manager.js` | 工作区级运行表、并行进程、日志 epoch、进程组停止、失败不假装退出 |
-| `lib/log-store.js` | 限量日志环、stdout/stderr 分流、ANSI 清理、分块行缓冲 |
+| `lib/log-store.js` | 限量日志环、stdout/stderr 分流、保留安全 ANSI SGR 并清理其余控制序列、分块行缓冲 |
 | `lib/workspace.js` | Session → 关联工作区的 Host 校验（不回退） |
 | `lib/service-deck.js` | 组合扫描、运行态与目录视图；保留“已移除”运行中服务 |
 | `lib/api.js` | 严格请求校验与 JSON Fetch handler |
-| `client.js` | 原生 `conversation.view` 客户端页、主题变量、拖拽/键盘调宽、轮询日志与操作 |
-| `test/*.test.js` | 单元、Host/API 集成、真实进程、离线 Spring Boot、UI 契约与 npm pack 测试 |
+| `client.js` | 原生 `conversation.view` 客户端页、主题变量、容器查询布局、拖拽/键盘调宽、安全 ANSI/普通日志着色、轮询日志与操作 |
+| `test/*.test.js` | 单元、Host/API 集成、真实进程与颜色环境、离线 Spring Boot、UI 契约与 npm pack 测试 |
+| `test/preview/`、`test/ui-browser.test.js` | Chrome/Playwright 真实 React 浏览器预览、宿主 scroll 容器与容器查询回归、合成日志数据和截图 |
 
 ## License
 
