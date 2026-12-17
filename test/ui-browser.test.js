@@ -9,7 +9,8 @@ test('real client.js React view renders in a host-like browser with a floating c
     return
   }
   const report = await runPreviewSuite(dependencies)
-  assert.ok(report.screenshots.length >= 29)
+  assert.ok(report.screenshots.length >= 30)
+  assert.ok(report.checks.length >= 60)
   assert.ok(report.screenshots.every((file) => file.endsWith('.png')))
   assert.ok(report.checks.every((check) => check.viewAreaScrollHeight === check.viewAreaClientHeight))
 })

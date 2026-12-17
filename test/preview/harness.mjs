@@ -209,12 +209,14 @@ async function openScenario(browser, dependencies, scenario) {
       configRequests: [],
       packageRequests: [],
       actionRequests: [],
+      batchRequests: [],
       actionHolds: new Map(),
       actionFailures: {},
       actionDelays: {},
       freezeTransitions: new Set(),
       holdNextSync: false,
       syncHolds: [],
+      syncCount: 0,
       holdAction(action, serviceId) {
         const key = action + ':' + serviceId
         if (!preview.actionHolds.has(key)) {
@@ -572,6 +574,56 @@ async function openScenario(browser, dependencies, scenario) {
       }, 180)
       return true
     }
+    const runActionOutcome = async (action, serviceId) => {
+      const service = findPreviewTarget(serviceId)
+      if (!service) return { ok: false, error: { code: 'SERVICE_NOT_FOUND', message: 'The service is no longer present.' } }
+      const actionKey = action + ':' + serviceId
+      const hold = preview.actionHolds.get(actionKey)
+      if (hold) await hold.promise
+      const delay = Number(preview.actionDelays[actionKey] || preview.actionDelays[action] || 0)
+      if (delay > 0) await new Promise((resolve) => setTimeout(resolve, delay))
+      const failureSpec = preview.actionFailures[actionKey] || preview.actionFailures[action]
+      if (failureSpec) {
+        return {
+          ok: false,
+          error: {
+            code: failureSpec.code || 'PREVIEW_ACTION_FAILED',
+            message: failureSpec.message || 'Preview action failed.',
+          },
+        }
+      }
+      if (action !== 'stop' && service.script) {
+        if (service.script.excluded) {
+          return { ok: false, error: { code: 'SCRIPT_EXCLUDED', message: '该脚本已排除；恢复后再启动或重启。' } }
+        }
+        if (!service.script.interpreterAvailable) {
+          return {
+            ok: false,
+            error: {
+              code: service.missingTools?.length ? 'MISSING_TOOL' : 'SCRIPT_UNAVAILABLE',
+              message: '脚本解释器不可用。',
+            },
+          }
+        }
+      }
+      if (action === 'start') {
+        if (!startRun(serviceId)) return { ok: false, error: { code: 'SERVICE_ALREADY_RUNNING', message: 'That service is already running.' } }
+      } else if (action === 'stop') {
+        const current = preview.states[serviceId]
+        if (!current || !['starting', 'running', 'stopping'].includes(current.status)) {
+          return { ok: false, error: { code: 'SERVICE_NOT_RUNNING', message: 'That service is not running.' } }
+        }
+        preview.states[serviceId] = { ...current, status: 'stopping' }
+        setTimeout(() => {
+          if (preview.freezeTransitions.has(serviceId)) return
+          preview.states[serviceId] = { ...preview.states[serviceId], status: 'stopped', pid: null, exitCode: 0 }
+          appendLog(serviceId, 'run', 'system', '[stopped] process tree exited')
+        }, 120)
+      } else {
+        startRun(serviceId)
+      }
+      return { ok: true }
+    }
     window.fetch = async (url, init = {}) => {
       const body = JSON.parse(init.body || '{}')
       if (body.action === 'catalog') {
@@ -590,6 +642,7 @@ async function openScenario(browser, dependencies, scenario) {
         })
       }
       if (body.action === 'sync') {
+        preview.syncCount += 1
         const snapshot = {
           states: JSON.parse(JSON.stringify(preview.states)),
           packageStates: JSON.parse(JSON.stringify(preview.packageStates)),
@@ -626,36 +679,43 @@ async function openScenario(browser, dependencies, scenario) {
       }
       if (body.action === 'start' || body.action === 'stop' || body.action === 'restart') {
         preview.actionRequests.push(JSON.parse(JSON.stringify(body)))
-        const service = findPreviewTarget(body.serviceId)
-        if (!service) return failure('SERVICE_NOT_FOUND', 'The service is no longer present.', 404)
-        const actionKey = body.action + ':' + body.serviceId
-        const hold = preview.actionHolds.get(actionKey)
-        if (hold) await hold.promise
-        const delay = Number(preview.actionDelays[actionKey] || preview.actionDelays[body.action] || 0)
-        if (delay > 0) await new Promise((resolve) => setTimeout(resolve, delay))
-        const failureSpec = preview.actionFailures[actionKey] || preview.actionFailures[body.action]
-        if (failureSpec) {
-          return failure(failureSpec.code || 'PREVIEW_ACTION_FAILED', failureSpec.message || 'Preview action failed.', failureSpec.status || 409)
-        }
-        if (body.action !== 'stop' && service.script) {
-          if (service.script.excluded) return failure('SCRIPT_EXCLUDED', '该脚本已排除；恢复后再启动或重启。', 409)
-          if (!service.script.interpreterAvailable) return failure(service.missingTools?.length ? 'MISSING_TOOL' : 'SCRIPT_UNAVAILABLE', '脚本解释器不可用。', 409)
-        }
-        if (body.action === 'start') {
-          if (!startRun(body.serviceId)) return failure('SERVICE_ALREADY_RUNNING', 'That service is already running.', 409)
-        } else if (body.action === 'stop') {
-          const current = preview.states[body.serviceId]
-          if (!current || !['starting', 'running', 'stopping'].includes(current.status)) return failure('SERVICE_NOT_RUNNING', 'That service is not running.', 409)
-          preview.states[body.serviceId] = { ...current, status: 'stopping' }
-          setTimeout(() => {
-            if (preview.freezeTransitions.has(body.serviceId)) return
-            preview.states[body.serviceId] = { ...preview.states[body.serviceId], status: 'stopped', pid: null, exitCode: 0 }
-            appendLog(body.serviceId, 'run', 'system', '[stopped] process tree exited')
-          }, 120)
-        } else {
-          startRun(body.serviceId)
-        }
+        const outcome = await runActionOutcome(body.action, body.serviceId)
+        if (!outcome.ok) return failure(outcome.error.code, outcome.error.message, outcome.error.code === 'SERVICE_NOT_FOUND' ? 404 : 409)
         return response({ states: preview.states })
+      }
+      if (body.action === 'batchStart' || body.action === 'batchRestart') {
+        const allowed = Object.keys(body).every((key) => ['action', 'sessionId', 'serviceIds'].includes(key))
+        if (!allowed) return failure('VALIDATION_ERROR', 'Unexpected request field.', 400)
+        const ids = body.serviceIds
+        if (!Array.isArray(ids) || ids.length === 0 || ids.length > 700 || ids.some((id) => typeof id !== 'string') || new Set(ids).size !== ids.length) {
+          return failure('VALIDATION_ERROR', 'Invalid serviceIds.', 400)
+        }
+        preview.batchRequests.push(JSON.parse(JSON.stringify(body)))
+        const runAction = body.action === 'batchStart' ? 'start' : 'restart'
+        const results = new Array(ids.length)
+        let cursor = 0
+        const worker = async () => {
+          while (cursor < ids.length) {
+            const index = cursor
+            cursor += 1
+            const outcome = await runActionOutcome(runAction, ids[index])
+            results[index] = outcome.ok
+              ? { serviceId: ids[index], ok: true }
+              : { serviceId: ids[index], ok: false, error: outcome.error }
+            // Yield between targets so independent per-target outcomes stay
+            // observable while a held target keeps the report in-flight.
+            await new Promise((resolve) => setTimeout(resolve, 12))
+          }
+        }
+        await Promise.all(Array.from({ length: Math.min(3, ids.length) }, worker))
+        const states = {}
+        for (const result of results) {
+          if (!result.ok) continue
+          const latest = preview.states[result.serviceId] || { status: 'idle', pid: null }
+          result.state = latest
+          states[result.serviceId] = latest
+        }
+        return response({ action: runAction, results, states })
       }
       if (body.action === 'scriptExclude' || body.action === 'scriptFolderExclude') {
         const allowed = ['action', 'sessionId', 'scriptId', 'excluded']
@@ -995,6 +1055,33 @@ async function collectMetrics(page, name) {
       logScrollTop: log?.scrollTop ?? null,
       logScrollLeft: log?.scrollLeft ?? null,
       logWrapPressed: document.querySelector('.sd-log-wrap')?.getAttribute('aria-pressed') ?? null,
+      logFollowPressed: document.querySelector('.sd-log-follow')?.getAttribute('aria-pressed') ?? null,
+      logOverflowAnchor: logStyle?.overflowAnchor ?? '',
+      logRowDomCount: document.querySelectorAll('.sd-log-viewport .sd-log-line').length,
+      logRowFirstSeq: (() => {
+        const row = document.querySelector('.sd-log-viewport .sd-log-line')
+        return row ? Number(row.getAttribute('data-log-seq')) : null
+      })(),
+      logRowLastSeq: (() => {
+        const rows = document.querySelectorAll('.sd-log-viewport .sd-log-line')
+        return rows.length ? Number(rows[rows.length - 1].getAttribute('data-log-seq')) : null
+      })(),
+      logFirstVisibleSeq: (() => {
+        if (!log) return null
+        const top = log.getBoundingClientRect().top
+        const row = [...document.querySelectorAll('.sd-log-viewport .sd-log-line')].find((candidate) => candidate.getBoundingClientRect().bottom > top)
+        return row ? Number(row.getAttribute('data-log-seq')) : null
+      })(),
+      logFirstVisibleOffset: (() => {
+        if (!log) return null
+        const top = log.getBoundingClientRect().top
+        const row = [...document.querySelectorAll('.sd-log-viewport .sd-log-line')].find((candidate) => candidate.getBoundingClientRect().bottom > top)
+        return row ? Math.round((row.getBoundingClientRect().top - top) * 100) / 100 : null
+      })(),
+      logRedSeqs: [...document.querySelectorAll('.sd-log-viewport .sd-log-line')].filter((row) =>
+        [...row.querySelectorAll('.sd-log-text span')].some((part) => (part.style.color || '').includes('--sd-ansi-red'))).map((row) => Number(row.getAttribute('data-log-seq'))),
+      logGreenSeqs: [...document.querySelectorAll('.sd-log-viewport .sd-log-line')].filter((row) =>
+        [...row.querySelectorAll('.sd-log-text span')].some((part) => (part.style.color || '').includes('--sd-ansi-green'))).map((row) => Number(row.getAttribute('data-log-seq'))),
       logFlexGrow: logPanel ? window.getComputedStyle(logPanel).flexGrow : null,
       logFlexBasis: logPanel ? window.getComputedStyle(logPanel).flexBasis : null,
       logViewportHeightStyle: log ? window.getComputedStyle(log).height : null,
@@ -1404,9 +1491,11 @@ export async function runPreviewSuite(dependencies) {
       assert.match(reportText, /scum_toolkit_matrix\/apps\/web-ele/)
       assert.match(reportText, /scum_toolkit_admin_ui_vben\/apps\/web-ele/)
       assert.equal(await page.locator('.sd-bulk-result[data-result-service-id="svc-docs"]').getAttribute('data-result-status'), 'skipped')
-      const requests = await page.evaluate(() => window.__preview.actionRequests)
-      assert.deepEqual(requests.map((entry) => entry.serviceId).sort(), ['svc-api', 'svc-web-ele-admin', 'svc-web-ele-matrix'])
-      assert.ok(requests.every((entry) => entry.action === 'restart'))
+      const requests = await page.evaluate(() => window.__preview.batchRequests)
+      assert.equal(requests.length, 1, 'one bulk restart request covers the whole eligible selection')
+      assert.equal(requests[0].action, 'batchRestart')
+      assert.deepEqual([...requests[0].serviceIds].sort(), ['svc-api', 'svc-web-ele-admin', 'svc-web-ele-matrix'])
+      assert.equal(await page.evaluate(() => window.__preview.actionRequests.length), 0)
       const metrics = await measure()
       assert.equal(metrics.bulkPinned, 'true')
       assert.equal(metrics.bulkExitCount, 1)
@@ -1494,14 +1583,15 @@ export async function runPreviewSuite(dependencies) {
       await page.waitForFunction(() => window.__preview.syncHolds.length === 1, null, { timeout: 6000 })
       await page.click('.sd-bulk-action[data-bulk-action="start"]')
       await page.waitForSelector('.sd-bulk-report[data-bulk-status="running"]')
-      await page.waitForFunction(() => window.__preview.actionRequests.filter((entry) => entry.action === 'start').length === 2)
+      await page.waitForFunction(() => window.__preview.batchRequests.length === 1)
       assert.equal(await page.locator('.sd-bulk-action[data-bulk-action="start"]').isDisabled(), true)
       assert.equal(await page.locator('.sd-bulk-exit').isDisabled(), true)
       assert.equal(await page.locator('.sd-service-row[data-service-id="svc-gateway"] .sd-service').isDisabled(), true)
       await page.evaluate(() => { document.querySelector('.sd-bulk-action[data-bulk-action="start"]').click() })
       await page.waitForTimeout(80)
-      let startRequests = await page.evaluate(() => window.__preview.actionRequests.filter((entry) => entry.action === 'start'))
-      assert.deepEqual(startRequests.map((entry) => entry.serviceId).sort(), ['svc-web-ele-admin', 'svc-web-ele-matrix'])
+      let startRequests = await page.evaluate(() => window.__preview.batchRequests.filter((entry) => entry.action === 'batchStart'))
+      assert.equal(startRequests.length, 1)
+      assert.deepEqual([...startRequests[0].serviceIds].sort(), ['svc-web-ele-admin', 'svc-web-ele-matrix'])
       assert.equal(await page.locator('.sd-bulk-selection-row').count(), 0, 'the running report owns the single list')
       await page.evaluate(() => { window.__preview.releaseAction('start', 'svc-web-ele-matrix') })
       await page.waitForSelector('.sd-bulk-report[data-bulk-status="finished"]')
@@ -1521,9 +1611,9 @@ export async function runPreviewSuite(dependencies) {
       assert.match(reportText, /模拟启动请求失败/)
       assert.match(reportText, /scum_toolkit_admin_ui_vben\/apps\/web-ele/)
       assert.match(reportText, /scum_toolkit_matrix\/apps\/web-ele/)
-      startRequests = await page.evaluate(() => window.__preview.actionRequests.filter((entry) => entry.action === 'start'))
-      assert.equal(startRequests.length, 2, 'duplicate clicks must not enqueue another batch')
-      assert.equal(startRequests.some((entry) => ['svc-api', 'svc-docs'].includes(entry.serviceId)), false, 'only eligible selected services are sent')
+      startRequests = await page.evaluate(() => window.__preview.batchRequests.filter((entry) => entry.action === 'batchStart'))
+      assert.equal(startRequests.length, 1, 'duplicate clicks must not enqueue another batch')
+      assert.equal(startRequests[0].serviceIds.some((id) => ['svc-api', 'svc-docs'].includes(id)), false, 'only eligible selected services are sent')
       assert.equal(await page.locator('.sd-service-check.is-checked').count(), 4, 'selection is retained after mixed outcomes')
       await shot('multi-select-results.png')
 
@@ -1864,6 +1954,111 @@ export async function runPreviewSuite(dependencies) {
       assert.ok(narrowLog.logRect.height >= 100, 'narrow view keeps a usable Maven log')
       assert.equal(narrowLog.mavenModuleRows, 19)
       await shot('maven-log-narrow.png')
+    }, screenshots, checks, failures)
+
+    await withScenario(browser, dependencies, { ...base, width: 1440, height: 900, mode: 'ansi', scenarioName: 'log-virtualization' }, async ({ page, shot, measure }) => {
+      await page.waitForFunction(() => document.querySelectorAll('.sd-tree .sd-group').length === 3)
+      const waitFrames = () => page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))))
+      await page.evaluate(() => {
+        window.__previewSetState('svc-api', 'running', { pid: 52351, startedAt: Date.now() - 1000 })
+        const logs = []
+        logs.push({ seq: 1, stream: 'stdout', text: '\u001b[31mANSI-START-RED' })
+        for (let seq = 2; seq <= 2000; seq += 1) {
+          let text = `VIRTUAL-LINE-${String(seq).padStart(4, '0')}`
+          if (seq === 1990) text = '\u001b[0mPLAIN-AFTER-RESET'
+          else if (seq === 1991) text = '\u001b[32mGREEN-START'
+          else if (seq === 2000) text = 'GREEN-LINE-2000'
+          else if (seq % 337 === 0) text += ' ' + 'long-wrap-segment '.repeat(32)
+          logs.push({ seq, stream: 'stdout', text })
+        }
+        window.__preview.logsByService['svc-api'] = logs
+      })
+      await page.click('.sd-service-row[data-service-id="svc-api"] .sd-service')
+      await page.waitForSelector('.sd-log-panel .sd-log-viewport')
+      await page.waitForFunction(() => document.querySelector('.sd-log-viewport')?.innerText.includes('GREEN-LINE-2000'), null, { timeout: 6000 })
+      const bottom = await measure('log-virtualized-bottom')
+      assert.equal(bottom.logOverflowAnchor, 'none')
+      assert.ok(bottom.logRowDomCount >= 8 && bottom.logRowDomCount <= 80, `full 2000-entry buffer renders a bounded slice (${bottom.logRowDomCount} rows)`)
+      assert.equal(bottom.logRowDomCount < 2000 / 10, true)
+      assert.equal(bottom.logRowLastSeq, 2000)
+      assert.ok(bottom.logRowFirstSeq >= 1800)
+      assert.equal(bottom.logFollowPressed, 'true')
+      assert.equal(bottom.logGreenSeqs.includes(2000), true)
+      assert.equal(bottom.logScrollHeight > 2000 * 15, true)
+
+      // Scroll into the retained middle: inherited ANSI color must survive the
+      // mounted slice changing, and follow pauses instead of snapping back.
+      await page.evaluate(() => {
+        const viewport = document.querySelector('.sd-log-viewport')
+        viewport.scrollTop = 10000
+        viewport.dispatchEvent(new Event('scroll', { bubbles: true }))
+      })
+      await page.waitForFunction(() => document.querySelector('.sd-log-follow')?.getAttribute('aria-pressed') === 'false')
+      await waitFrames()
+      const paused = await measure('log-virtualized-paused')
+      assert.equal(paused.logFollowPressed, 'false')
+      assert.ok(paused.logFirstVisibleSeq > 100 && paused.logFirstVisibleSeq < 1500)
+      assert.equal(paused.logRedSeqs.includes(paused.logFirstVisibleSeq), true, 'inherited red ANSI state is preserved on a randomly scrolled slice')
+      assert.ok(paused.logRowDomCount <= 80)
+
+      // Narrow and short resizes while paused: anchor row and offset survive,
+      // and the flexed log viewport still fits the host.
+      await page.setViewportSize({ width: 1120, height: 640 })
+      await waitFrames()
+      const resized = await measure('log-virtualized-paused-resized')
+      assert.equal(resized.logFirstVisibleSeq, paused.logFirstVisibleSeq)
+      assert.ok(Math.abs(resized.logFirstVisibleOffset - paused.logFirstVisibleOffset) <= 3)
+      await page.setViewportSize({ width: 1440, height: 900 })
+      await waitFrames()
+      const restored = await measure('log-virtualized-paused-restored')
+      assert.equal(restored.logFirstVisibleSeq, paused.logFirstVisibleSeq)
+      assert.ok(Math.abs(restored.logFirstVisibleOffset - paused.logFirstVisibleOffset) <= 3)
+
+      // Simulate Host ring-buffer eviction and a burst appended between polls:
+      // 90 oldest entries disappear, 90 new green lines arrive. The paused
+      // anchor is retained and keeps its offset; new lines keep stream state
+      // across prefix eviction (continuous seq, no gap).
+      const syncTarget = await page.evaluate(() => {
+        const logs = window.__preview.logsByService['svc-api']
+        for (let seq = 2001; seq <= 2090; seq += 1) {
+          logs.push({ seq, stream: 'stdout', text: `VIRTUAL-LINE-${String(seq).padStart(4, '0')} GREEN-INHERITED` })
+        }
+        logs.splice(0, 90)
+        return window.__preview.syncCount
+      })
+      await page.waitForFunction((target) => window.__preview.syncCount > target, syncTarget)
+      await page.waitForTimeout(180)
+      await waitFrames()
+      const evicted = await measure('log-virtualized-paused-evicted')
+      assert.equal(evicted.logFirstVisibleSeq, paused.logFirstVisibleSeq)
+      assert.ok(Math.abs(evicted.logFirstVisibleOffset - paused.logFirstVisibleOffset) <= 3)
+      assert.equal(evicted.logFollowPressed, 'false')
+      assert.equal(evicted.logRedSeqs.includes(evicted.logFirstVisibleSeq), true)
+
+      // Resume follows the new tail; inherited green survives even though the
+      // SGR that established it was in an evicted prefix.
+      await page.click('.sd-log-follow')
+      await page.waitForFunction(() => document.querySelector('.sd-log-follow')?.getAttribute('aria-pressed') === 'true')
+      await page.waitForFunction(() => document.querySelector('.sd-log-viewport')?.innerText.includes('VIRTUAL-LINE-2090'), null, { timeout: 5000 })
+      const resumed = await measure('log-virtualized-resumed')
+      assert.equal(resumed.logFollowPressed, 'true')
+      assert.equal(resumed.logRowLastSeq, 2090)
+      assert.ok(resumed.logRowDomCount <= 80)
+      assert.equal(resumed.logGreenSeqs.includes(2090), true)
+      await shot('service-log-virtualized.png')
+
+      // Collapse removes the viewport and its mounted rows; re-open rebinds
+      // the next DOM node and returns to the virtualized tail.
+      await page.click('.sd-log-collapse')
+      await page.waitForFunction(() => document.querySelector('.sd-log-panel') === null)
+      const collapsed = await measure('log-virtualized-collapsed')
+      assert.equal(collapsed.logRowDomCount, 0)
+      await page.click('.sd-log-launcher .sd-log-tab-run')
+      await page.waitForFunction(() => document.querySelector('.sd-log-viewport')?.innerText.includes('VIRTUAL-LINE-2090'), null, { timeout: 5000 })
+      const reopened = await measure('log-virtualized-reopened')
+      assert.ok(reopened.logRowDomCount > 0 && reopened.logRowDomCount <= 80)
+      assert.equal(reopened.logRowLastSeq, 2090)
+      assert.equal(reopened.logGreenSeqs.includes(2090), true)
     }, screenshots, checks, failures)
 
     await withScenario(browser, dependencies, { ...base, width: 1280, height: 860, scenarioName: 'config-edit' }, async ({ page, shot, measure }) => {

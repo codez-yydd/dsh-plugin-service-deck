@@ -5,6 +5,8 @@ window.__ModuleLoader__.load({
   factory(require) {
     const React = require('react')
     const { createElement: h, useEffect, useId, useMemo, useRef, useState } = React
+    const useLayoutEffect = React.useLayoutEffect || useEffect
+    const useCallback = React.useCallback || ((fn) => fn)
     const NS = 'serviceDeck'
     const VIEW_ID = 'service-deck'
     const VIEW_ORDER = 20
@@ -195,7 +197,7 @@ window.__ModuleLoader__.load({
       bulkCounts: '已发出 {accepted} · 已跳过 {skipped} · 失败 {failed}',
       multiReportLabel: '批量操作结果',
       bulkAcceptedNote: '“已发出”只表示请求已发送，进程是否就绪请以服务状态和日志为准。',
-      bulkScopeHint: '仅对本次点击快照中的所选服务逐个调用 Host 单项接口；其他服务不受影响。',
+      bulkScopeHint: '启动或重启仅对本次点击快照中的可操作目标调用一次有界 Host 批量接口（单批最多 700 个）；停止沿用单项接口。其他服务不受影响。',
       bulkStatusQueued: '等待',
       bulkStatusRunning: '处理中',
       bulkStatusAccepted: '已发出',
@@ -603,7 +605,7 @@ window.__ModuleLoader__.load({
       bulkCounts: '{accepted} sent · {skipped} skipped · {failed} failed',
       multiReportLabel: 'Bulk action results',
       bulkAcceptedNote: '"Sent" only means the request was dispatched. Check service status and logs for readiness.',
-      bulkScopeHint: 'Only the selected services frozen at click time receive individual Host API requests; other services are not affected.',
+      bulkScopeHint: 'Start and restart call one bounded Host batch API for the eligible selection frozen at click time (up to 700 targets); stop keeps the single-service API. Other services are not affected.',
       bulkStatusQueued: 'Queued',
       bulkStatusRunning: 'Running',
       bulkStatusAccepted: 'Sent',
@@ -1018,15 +1020,16 @@ window.__ModuleLoader__.load({
 .sd-log-context { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 8px; padding: 0 2px 1px; min-height: 16px; }
 .sd-log-context .sd-status { font-size: 10px; }
 .sd-log-stats { color: var(--sd-muted); font-size: 9.5px; line-height: 1.3; }
-.sd-log-viewport { width: 100%; overflow: auto; overscroll-behavior: contain; scrollbar-gutter: stable; border: 1px solid var(--sd-border); border-radius: 8px; background: var(--sd-surface); font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12px; line-height: 1.5; tab-size: 2; }
+.sd-log-viewport { width: 100%; overflow: auto; overscroll-behavior: contain; overflow-anchor: none; scrollbar-gutter: stable; border: 1px solid var(--sd-border); border-radius: 8px; background: var(--sd-surface); font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12px; line-height: 1.5; tab-size: 2; }
+.sd-log-content { min-width: 100%; padding: 5px 0 6px; box-sizing: border-box; }
+.sd-log-spacer { width: 100%; flex: none; pointer-events: none; }
 .sd-log-line { display: grid; grid-template-columns: 24px minmax(0, 1fr); column-gap: 6px; align-items: start; padding: 1px 8px; line-height: 1.5; }
-.sd-log-line:first-child { padding-top: 6px; }
-.sd-log-line:last-child { padding-bottom: 7px; }
 .sd-log-line.sd-log-stdout { grid-template-columns: minmax(0, 1fr); }
 .sd-log-stream { color: var(--sd-muted); opacity: 0.9; user-select: none; font-size: 9px; font-weight: 650; letter-spacing: 0.02em; padding-top: 1px; }
 .sd-log-text { color: var(--sd-text); white-space: pre-wrap; overflow-wrap: anywhere; word-break: break-word; }
 .sd-log-stderr .sd-log-stream, .sd-log-stderr .sd-log-text { color: var(--sd-error); }
 .sd-log-system .sd-log-stream, .sd-log-system .sd-log-text { color: var(--sd-muted); }
+.sd-log-nowrap .sd-log-content { min-width: max-content; }
 .sd-log-nowrap .sd-log-line { grid-template-columns: 24px max-content; width: max-content; min-width: 100%; }
 .sd-log-nowrap .sd-log-line.sd-log-stdout { grid-template-columns: max-content; }
 .sd-log-nowrap .sd-log-text { white-space: pre; overflow-wrap: normal; word-break: normal; }
@@ -1807,6 +1810,9 @@ window.__ModuleLoader__.load({
 
     const BULK_CONCURRENCY = 3
     const BULK_ACTIONS = ['start', 'stop', 'restart']
+    // Keep this in sync with lib/batch-input.js: 700 * 43 bytes (worst-case
+    // config clone id plus JSON punctuation) fits the existing 32 KiB request.
+    const MAX_BATCH_SERVICE_IDS = 700
 
     // Bulk actions share the exact single-service availability rules. The
     // click-time result is frozen into the batch snapshot; only this predicate
@@ -2414,24 +2420,375 @@ window.__ModuleLoader__.load({
       return parts.length > 0 ? parts : [{ text, className: '' }]
     }
 
-    function buildLogParts(entries) {
-      const rows = []
-      const states = { stdout: createAnsiState(), stderr: createAnsiState() }
-      for (const entry of entries) {
-        if (entry.stream !== 'stdout' && entry.stream !== 'stderr') {
-          rows.push({ entry, parts: plainLogParts(entry.text) })
-          continue
-        }
-        const inherited = hasAnsiStyle(states[entry.stream])
-        const parsed = parseAnsiSegments(entry.text, states[entry.stream])
-        states[entry.stream] = parsed.state
-        const useAnsi = parsed.hadSgr || inherited
-        const parts = useAnsi
-          ? parsed.segments.map((segment) => ({ text: segment.text, className: 'sd-log-ansi', style: segment.style }))
-          : plainLogParts(entry.text)
-        rows.push({ entry, parts })
+    function parseLogRow(entry, states) {
+      if (entry.stream !== 'stdout' && entry.stream !== 'stderr') {
+        return { entry, parts: plainLogParts(entry.text) }
       }
-      return rows
+      const inherited = hasAnsiStyle(states[entry.stream])
+      const parsed = parseAnsiSegments(entry.text, states[entry.stream])
+      states[entry.stream] = parsed.state
+      const useAnsi = parsed.hadSgr || inherited
+      const parts = useAnsi
+        ? parsed.segments.map((segment) => ({ text: segment.text, className: 'sd-log-ansi', style: segment.style }))
+        : plainLogParts(entry.text)
+      return { entry, parts }
+    }
+
+    function buildLogParts(entries) {
+      const states = { stdout: createAnsiState(), stderr: createAnsiState() }
+      return entries.map((entry) => parseLogRow(entry, states))
+    }
+
+    const EMPTY_LOG_ROWS = Object.freeze([])
+    const LOG_ROW_ESTIMATE = 20
+    const LOG_VIEW_OVERSCAN = 6
+    const LOG_CONTENT_PAD_TOP = 5
+    const LOG_CONTENT_PAD_BOTTOM = 6
+
+    /**
+     * Per-tab parsed row cache. Entries are parsed only while their panel/tab
+     * is active; new suffix entries reuse all previously retained row objects.
+     * Each stream keeps its ANSI state from the previous retained history, and
+     * prefix eviction preserves cached rows/state for the still-retained tail.
+     */
+    function createLogRowCache() {
+      return {
+        key: null,
+        rows: new Map(),
+        states: { stdout: createAnsiState(), stderr: createAnsiState() },
+        lastSeq: null,
+        initialized: false,
+      }
+    }
+
+    function resetLogRowCache(cache, key = null) {
+      cache.key = key
+      cache.rows = new Map()
+      cache.states = { stdout: createAnsiState(), stderr: createAnsiState() }
+      cache.lastSeq = null
+      cache.initialized = Boolean(key)
+    }
+
+    function syncLogRowCache(cache, entries, key) {
+      if (cache.key !== key) resetLogRowCache(cache, key)
+      if (!cache.initialized) {
+        cache.rows.clear()
+        cache.states = { stdout: createAnsiState(), stderr: createAnsiState() }
+        cache.lastSeq = null
+        cache.initialized = true
+      }
+      if (!Array.isArray(entries) || entries.length === 0) {
+        cache.rows.clear()
+        cache.states = { stdout: createAnsiState(), stderr: createAnsiState() }
+        cache.lastSeq = null
+        return EMPTY_LOG_ROWS
+      }
+      const firstSeq = entries[0].seq
+      const lastSeq = entries[entries.length - 1].seq
+      const resetAnsiStates = () => {
+        cache.states = { stdout: createAnsiState(), stderr: createAnsiState() }
+      }
+      const resetStream = () => {
+        cache.rows.clear()
+        resetAnsiStates()
+        cache.lastSeq = null
+      }
+      if (cache.lastSeq !== null && lastSeq < cache.lastSeq) resetStream()
+      let start = 0
+      if (cache.lastSeq !== null) {
+        let low = 0
+        let high = entries.length
+        while (low < high) {
+          const middle = (low + high) >> 1
+          if (entries[middle].seq <= cache.lastSeq) low = middle + 1
+          else high = middle
+        }
+        start = low
+        // A missing cached prefix means the sequence was replaced outside the
+        // normal append/eviction path; rebuild this cache from scratch.
+        for (let index = 0; index < start; index += 1) {
+          if (!cache.rows.has(entries[index].seq)) {
+            resetStream()
+            start = 0
+            break
+          }
+        }
+      }
+      // A missing new suffix sequence means lines were dropped between polls
+      // (or while this tab was inactive): an unobserved SGR reset must not
+      // leak the previous segment's colors into the new suffix. Retained
+      // cached rows keep their already-parsed styles, but both streams of the
+      // new suffix start from default state. Prefix-only eviction is not a
+      // gap and keeps the retained stream state.
+      const previousSeq = start > 0 ? entries[start - 1].seq : cache.lastSeq
+      if (start < entries.length && previousSeq !== null && entries[start].seq > previousSeq + 1) resetAnsiStates()
+      for (let index = start; index < entries.length; index += 1) {
+        const entry = entries[index]
+        if (index > start && entry.seq > entries[index - 1].seq + 1) resetAnsiStates()
+        cache.rows.set(entry.seq, parseLogRow(entry, cache.states))
+      }
+      cache.lastSeq = lastSeq
+      for (const seq of cache.rows.keys()) {
+        if (seq < firstSeq || seq > lastSeq) cache.rows.delete(seq)
+      }
+      const result = new Array(entries.length)
+      for (let index = 0; index < entries.length; index += 1) {
+        let row = cache.rows.get(entries[index].seq)
+        if (!row) {
+          // Defensive fallback for non-monotonic input; rebuild all once.
+          cache.rows.clear()
+          cache.states = { stdout: createAnsiState(), stderr: createAnsiState() }
+          cache.lastSeq = null
+          for (const entry of entries) cache.rows.set(entry.seq, parseLogRow(entry, cache.states))
+          cache.lastSeq = lastSeq
+          row = cache.rows.get(entries[index].seq)
+        }
+        result[index] = row
+      }
+      return result
+    }
+
+    function useLogRowCache(cacheRef, entries, key, enabled) {
+      const cache = cacheRef.current
+      if (!enabled && cache.key !== key) resetLogRowCache(cache, key)
+      return useMemo(
+        () => (enabled ? syncLogRowCache(cacheRef.current, entries, key) : EMPTY_LOG_ROWS),
+        [entries, key, enabled],
+      )
+    }
+
+    /**
+     * Variable-height log virtualizer. Native scrolling remains authoritative;
+     * spacers represent off-screen height and the viewport retains its CSS
+     * flex height. Rows keep their real text nodes for selection/copy.
+     */
+    function useVirtualLogWindow({ viewportRef, viewportNodeVersion = 0, rows, enabled, datasetKey, wrapLines, follow }) {
+      const [viewportSize, setViewportSize] = useState({ width: 0, height: 0 })
+      const [scrollTop, setScrollTop] = useState(0)
+      const [layoutVersion, setLayoutVersion] = useState(0)
+      const heightsRef = useRef(new Map())
+      const heightsScopeRef = useRef(null)
+      const heightsDatasetRef = useRef(null)
+      const committedLayoutRef = useRef({ rows: EMPTY_LOG_ROWS, prefix: new Float64Array(1), n: 0 })
+      const followRef = useRef(follow)
+      const wasFollowRef = useRef(follow)
+      const anchorRef = useRef(null)
+      const lastDatasetKeyRef = useRef(datasetKey)
+      followRef.current = follow
+      const heightScope = wrapLines ? `wrap:${viewportSize.width}` : 'nowrap'
+      if (heightsScopeRef.current !== heightScope || heightsDatasetRef.current !== datasetKey) {
+        heightsRef.current = new Map()
+        heightsScopeRef.current = heightScope
+        heightsDatasetRef.current = datasetKey
+      }
+      if (lastDatasetKeyRef.current !== datasetKey) {
+        lastDatasetKeyRef.current = datasetKey
+        anchorRef.current = null
+        committedLayoutRef.current = { rows: EMPTY_LOG_ROWS, prefix: new Float64Array(1), n: 0 }
+        wasFollowRef.current = follow
+      }
+      const visibleRows = enabled && Array.isArray(rows) ? rows : EMPTY_LOG_ROWS
+      const prefix = useMemo(() => {
+        const n = visibleRows.length
+        const offsets = new Float64Array(n + 1)
+        const heights = heightsRef.current
+        for (let index = 0; index < n; index += 1) {
+          const measured = heights.get(visibleRows[index].entry.seq)
+          offsets[index + 1] = offsets[index] + (measured > 0 ? measured : LOG_ROW_ESTIMATE)
+        }
+        return offsets
+      }, [visibleRows, layoutVersion, heightScope, datasetKey])
+      const n = visibleRows.length
+      const paneHeight = viewportSize.height > 0 ? viewportSize.height : 1
+      const viewTop = scrollTop - LOG_CONTENT_PAD_TOP
+      let firstVisible = 0
+      if (n > 0) {
+        let low = 0
+        let high = n
+        while (low < high) {
+          const middle = (low + high) >> 1
+          if (prefix[middle + 1] > viewTop) high = middle
+          else low = middle + 1
+        }
+        firstVisible = low
+      }
+      let visibleEnd = n
+      if (n > 0) {
+        const viewBottom = viewTop + paneHeight
+        if (viewBottom <= 0) visibleEnd = 0
+        else {
+          let low = 0
+          let high = n
+          while (low < high) {
+            const middle = (low + high) >> 1
+            if (prefix[middle] < viewBottom) low = middle + 1
+            else high = middle
+          }
+          visibleEnd = low
+        }
+      }
+      let renderStart = 0
+      let renderEnd = 0
+      if (n > 0) {
+        const rawStart = Math.min(firstVisible, n - 1)
+        const rawEnd = Math.max(rawStart + 1, visibleEnd)
+        renderStart = Math.max(0, rawStart - LOG_VIEW_OVERSCAN)
+        renderEnd = Math.min(n, rawEnd + LOG_VIEW_OVERSCAN)
+      }
+      const totalRowHeight = n > 0 ? prefix[n] : 0
+      const topSpacer = n > 0 ? prefix[renderStart] : 0
+      const bottomSpacer = n > 0 ? Math.max(0, totalRowHeight - prefix[renderEnd]) : 0
+
+      const findAnchor = (layout, top) => {
+        if (!layout || layout.n === 0) return null
+        const relativeTop = top - LOG_CONTENT_PAD_TOP
+        if (relativeTop <= 0) return { seq: layout.rows[0].entry.seq, offset: relativeTop }
+        let low = 0
+        let high = layout.n
+        while (low < high) {
+          const middle = (low + high) >> 1
+          if (layout.prefix[middle + 1] > relativeTop) high = middle
+          else low = middle + 1
+        }
+        if (low >= layout.n) {
+          const last = layout.n - 1
+          return { seq: layout.rows[last].entry.seq, offset: relativeTop - layout.prefix[last] }
+        }
+        return { seq: layout.rows[low].entry.seq, offset: relativeTop - layout.prefix[low] }
+      }
+
+      // Observe viewport size; viewport height is never fixed by the UI.
+      useLayoutEffect(() => {
+        if (!enabled) return undefined
+        const viewport = viewportRef.current
+        if (!viewport) return undefined
+        const measure = () => {
+          const width = Math.max(0, Math.round(viewport.clientWidth))
+          const height = Math.max(0, Math.round(viewport.clientHeight))
+          setViewportSize((previous) => (previous.width === width && previous.height === height ? previous : { width, height }))
+        }
+        measure()
+        if (typeof ResizeObserver === 'undefined') {
+          window.addEventListener('resize', measure)
+          return () => window.removeEventListener('resize', measure)
+        }
+        const observer = new ResizeObserver(measure)
+        observer.observe(viewport)
+        return () => observer.disconnect()
+      }, [enabled, viewportRef, viewportNodeVersion, datasetKey])
+
+      // Native scroll listener updates the virtual window and paused anchor.
+      useLayoutEffect(() => {
+        if (!enabled) return undefined
+        const viewport = viewportRef.current
+        if (!viewport) return undefined
+        // A new DOM viewport or effective dataset must not inherit the old
+        // node's observer, scroll position or paused anchor.
+        viewport.scrollTop = 0
+        setScrollTop(0)
+        const onScroll = () => {
+          const next = viewport.scrollTop
+          setScrollTop((previous) => (Math.abs(previous - next) > 0.5 ? next : previous))
+          if (!followRef.current) anchorRef.current = findAnchor(committedLayoutRef.current, next)
+        }
+        setScrollTop(viewport.scrollTop)
+        viewport.addEventListener('scroll', onScroll, { passive: true })
+        return () => viewport.removeEventListener('scroll', onScroll)
+      }, [enabled, viewportRef, viewportNodeVersion, datasetKey])
+
+      // Bound measured heights to the currently retained sequence range.
+      useLayoutEffect(() => {
+        if (!enabled) return
+        const heights = heightsRef.current
+        if (heights.size === 0) return
+        const retained = new Set()
+        for (const row of visibleRows) retained.add(row.entry.seq)
+        for (const seq of heights.keys()) {
+          if (!retained.has(seq)) heights.delete(seq)
+        }
+      }, [enabled, visibleRows, heightScope, datasetKey])
+
+      // Measure only currently mounted rows; cached heights let prefix sums
+      // stay stable when rows are recycled during scrolling.
+      useLayoutEffect(() => {
+        if (!enabled) return
+        const viewport = viewportRef.current
+        if (!viewport) return
+        const nodes = viewport.querySelectorAll('.sd-log-line[data-log-seq]')
+        if (nodes.length === 0) return
+        const heights = heightsRef.current
+        let changed = false
+        for (const node of nodes) {
+          const seq = Number(node.getAttribute('data-log-seq'))
+          const height = node.getBoundingClientRect().height
+          if (!(height > 0)) continue
+          const previous = heights.get(seq)
+          if (previous === undefined || Math.abs(previous - height) > 0.25) {
+            heights.set(seq, height)
+            changed = true
+          }
+        }
+        if (changed) setLayoutVersion((value) => value + 1)
+      }, [enabled, viewportRef, viewportNodeVersion, visibleRows, renderStart, renderEnd, heightScope, viewportSize.width, viewportSize.height, layoutVersion])
+
+      // Follow sticks to the bottom on new rows, wrap/width changes and
+      // viewport resizes. Paused mode instead preserves the top anchor row
+      // while prefixes are evicted or remeasured, or clamps to retained top.
+      useLayoutEffect(() => {
+        if (!enabled) return
+        const viewport = viewportRef.current
+        if (!viewport) return
+        const nextLayout = { rows: visibleRows, prefix, n }
+        if (follow) {
+          const maxScroll = Math.max(0, viewport.scrollHeight - viewport.clientHeight)
+          if (Math.abs(viewport.scrollTop - maxScroll) > 0.5) viewport.scrollTop = maxScroll
+          setScrollTop((previous) => (Math.abs(previous - viewport.scrollTop) > 0.5 ? viewport.scrollTop : previous))
+          anchorRef.current = null
+        } else if (wasFollowRef.current) {
+          anchorRef.current = findAnchor(nextLayout, viewport.scrollTop)
+        } else {
+          const anchor = anchorRef.current
+          let desired = viewport.scrollTop
+          if (n === 0) {
+            desired = 0
+            anchorRef.current = null
+          } else if (!anchor) {
+            desired = 0
+            anchorRef.current = findAnchor(nextLayout, 0)
+          } else {
+            let low = 0
+            let high = n
+            while (low < high) {
+              const middle = (low + high) >> 1
+              if (nextLayout.rows[middle].entry.seq < anchor.seq) low = middle + 1
+              else high = middle
+            }
+            if (low < n && nextLayout.rows[low].entry.seq === anchor.seq) {
+              const rowHeight = prefix[low + 1] - prefix[low]
+              const offset = Math.max(-LOG_CONTENT_PAD_TOP, Math.min(anchor.offset, rowHeight))
+              desired = LOG_CONTENT_PAD_TOP + prefix[low] + offset
+              anchorRef.current = { seq: anchor.seq, offset }
+            } else {
+              desired = 0
+              anchorRef.current = findAnchor(nextLayout, 0)
+            }
+          }
+          const maxScroll = Math.max(0, viewport.scrollHeight - viewport.clientHeight)
+          desired = Math.max(0, Math.min(desired, maxScroll))
+          if (Math.abs(viewport.scrollTop - desired) > 0.5) viewport.scrollTop = desired
+          setScrollTop((previous) => (Math.abs(previous - viewport.scrollTop) > 0.5 ? viewport.scrollTop : previous))
+        }
+        wasFollowRef.current = follow
+        committedLayoutRef.current = nextLayout
+      }, [enabled, viewportRef, viewportNodeVersion, visibleRows, prefix, n, heightScope, datasetKey, layoutVersion, follow, viewportSize.height])
+
+      // Keep horizontal/vertical browsing independent of mounted slice.
+      return {
+        renderStart,
+        renderEnd,
+        topSpacer,
+        bottomSpacer,
+      }
     }
 
     function useLocaleRevision(localeService) {
@@ -2499,6 +2856,16 @@ window.__ModuleLoader__.load({
       const treeRef = useRef(null)
       const detailRef = useRef(null)
       const logViewportRef = useRef(null)
+      const [logViewportNodeVersion, setLogViewportNodeVersion] = useState(0)
+      const runLogCacheRef = useRef(null)
+      const packageLogCacheRef = useRef(null)
+      if (!runLogCacheRef.current) runLogCacheRef.current = createLogRowCache()
+      if (!packageLogCacheRef.current) packageLogCacheRef.current = createLogRowCache()
+      const bindLogViewport = useCallback((node) => {
+        const previous = logViewportRef.current
+        logViewportRef.current = node || null
+        if (node && previous !== node) setLogViewportNodeVersion((value) => value + 1)
+      }, [])
       const resizeStartRef = useRef(null)
       const configRequestSeqRef = useRef(0)
       const pendingSelectRef = useRef(null)
@@ -2833,13 +3200,10 @@ window.__ModuleLoader__.load({
       const visibleRunMeta = selected && logOwnerId === selectedId ? logMeta : DEFAULT_LOG_META
       const visiblePackageLogs = logTaskId && packageLogOwnerId === logTaskId ? packageLogs : EMPTY_LOGS
       const visiblePackageMeta = logTaskId && packageLogOwnerId === logTaskId ? packageLogMeta : DEFAULT_LOG_META
-      const visibleRunRows = useMemo(() => buildLogParts(visibleRunLogs), [visibleRunLogs, logOwnerId, selectedId])
-      const visiblePackageRows = useMemo(() => buildLogParts(visiblePackageLogs), [visiblePackageLogs, packageLogOwnerId, logTaskId])
       const taskPackageState = isMavenView ? mavenTaskState : selectedPackageState
       const taskPackageActive = packageActiveState(taskPackageState)
       const taskPackageStatus = isMavenView ? mavenTaskStatus : packageStatus
       const activeLogsArePackage = isMavenView || logTab === 'package'
-      const activeLogRows = activeLogsArePackage ? visiblePackageRows : visibleRunRows
       const activeLogMeta = activeLogsArePackage ? visiblePackageMeta : visibleRunMeta
       const activeLogCount = activeLogsArePackage ? visiblePackageLogs.length : visibleRunLogs.length
       const activeFollow = activeLogsArePackage ? packageFollow : follow
@@ -2848,22 +3212,25 @@ window.__ModuleLoader__.load({
         ? Boolean(mavenRoot && (mavenTaskActive || visiblePackageLogs.length > 0))
         : Boolean(selected && (selectedActive || visibleRunLogs.length > 0 || visiblePackageLogs.length > 0 || selectedPackageActive))
       const logPanelOpen = Boolean(logTaskId) && (logManualOpen || (hasLogActivity && !logCollapsed))
+      const runLogKey = `${selectedId || 'none'}|${logOwnerId || 'none'}|${visibleRunMeta.epoch ?? 0}|${logResetToken}`
+      const packageLogKey = `${logTaskId || 'none'}|${packageLogOwnerId || 'none'}|${visiblePackageMeta.epoch ?? 0}|${packageLogResetToken}`
+      const visibleRunRows = useLogRowCache(runLogCacheRef, visibleRunLogs, runLogKey, logPanelOpen && !activeLogsArePackage)
+      const visiblePackageRows = useLogRowCache(packageLogCacheRef, visiblePackageLogs, packageLogKey, logPanelOpen && activeLogsArePackage)
+      const activeLogRows = activeLogsArePackage ? visiblePackageRows : visibleRunRows
+      const activeLogKey = activeLogsArePackage ? packageLogKey : runLogKey
+      const virtualLog = useVirtualLogWindow({
+        viewportRef: logViewportRef,
+        viewportNodeVersion: logViewportNodeVersion,
+        rows: activeLogRows,
+        enabled: logPanelOpen && activeLogCount > 0,
+        datasetKey: `${activeLogsArePackage ? 'package' : 'run'}|${activeLogKey}`,
+        wrapLines,
+        follow: activeFollow,
+      })
       const visibleActionError = actionError && actionError.serviceId === selectedId ? actionError.error : null
       const visiblePackageError = packageError && packageError.serviceId === selectedId ? packageError.error : null
       const visibleMavenError = mavenError && (!mavenError.rootId || (mavenRoot && mavenError.rootId === mavenRoot.id)) ? mavenError.error : null
       const visiblePollError = pollError && pollError.scope === view && pollError.id === logTaskId ? pollError.error : null
-
-      useEffect(() => {
-        if (!logPanelOpen || !activeFollow || !logTaskId) return undefined
-        const viewport = logViewportRef.current
-        if (!viewport) return undefined
-        const stick = () => { viewport.scrollTop = viewport.scrollHeight }
-        stick()
-        if (typeof ResizeObserver === 'undefined') return undefined
-        const observer = new ResizeObserver(stick)
-        observer.observe(viewport)
-        return () => observer.disconnect()
-      }, [activeLogRows, activeFollow, logTaskId, logTab, logPanelOpen, view])
 
       useEffect(() => {
         const root = rootRef.current
@@ -3189,28 +3556,66 @@ window.__ModuleLoader__.load({
             }
           })
         }
-        let cursor = 0
-        const worker = async () => {
-          while (true) {
-            const serviceId = eligibleIds[cursor++]
-            if (!serviceId) return
-            updateResult(serviceId, { status: 'running' })
-            try {
-              // Reuse the existing single-service Host API. Each response
-              // updates only its named target, never sibling services.
-              const data = await request({ action, sessionId, serviceId })
-              if (data && data.states && Object.prototype.hasOwnProperty.call(data.states, serviceId)) {
-                applyTargetState(serviceId, data.states[serviceId])
+        try {
+          if (action === 'stop') {
+            // Stop keeps the legacy single-service path (0 workspace scans).
+            let cursor = 0
+            const worker = async () => {
+              while (true) {
+                const serviceId = eligibleIds[cursor++]
+                if (!serviceId) return
+                updateResult(serviceId, { status: 'running' })
+                try {
+                  const data = await request({ action: 'stop', sessionId, serviceId })
+                  if (data && data.states && Object.prototype.hasOwnProperty.call(data.states, serviceId)) {
+                    applyTargetState(serviceId, data.states[serviceId])
+                  }
+                  updateResult(serviceId, { status: 'succeeded', error: null })
+                } catch (error) {
+                  updateResult(serviceId, { status: 'failed', error })
+                }
               }
-              updateResult(serviceId, { status: 'succeeded', error: null })
+            }
+            const workerCount = Math.min(BULK_CONCURRENCY, eligibleIds.length)
+            await Promise.all(Array.from({ length: workerCount }, () => worker()))
+          } else if (eligibleIds.length > MAX_BATCH_SERVICE_IDS) {
+            // Never silently split one user action into multiple Host scans.
+            const error = {
+              code: 'BATCH_TOO_LARGE',
+              message: `This selection has ${eligibleIds.length} eligible targets; one bulk request supports at most ${MAX_BATCH_SERVICE_IDS}. Nothing was started.`,
+            }
+            for (const serviceId of eligibleIds) updateResult(serviceId, { status: 'failed', error })
+          } else {
+            // Start/restart use one bounded Host batch: one workspace resolve,
+            // one fresh scan and one effective catalog per user action.
+            const apiAction = action === 'start' ? 'batchStart' : 'batchRestart'
+            for (const serviceId of eligibleIds) updateResult(serviceId, { status: 'running' })
+            try {
+              const data = await request({ action: apiAction, sessionId, serviceIds: eligibleIds })
+              const returned = data && Array.isArray(data.results) ? data.results : []
+              const byId = new Map(returned
+                .filter((item) => item && typeof item.serviceId === 'string')
+                .map((item) => [item.serviceId, item]))
+              const mergedStates = data && data.states && typeof data.states === 'object' ? data.states : {}
+              for (const serviceId of eligibleIds) {
+                const item = byId.get(serviceId)
+                if (!item) {
+                  updateResult(serviceId, { status: 'failed', error: { code: 'BATCH_RESULT_MISSING', message: 'The bulk response omitted this target.' } })
+                  continue
+                }
+                if (item.ok) {
+                  const nextState = item.state
+                    ?? (Object.prototype.hasOwnProperty.call(mergedStates, serviceId) ? mergedStates[serviceId] : null)
+                  if (nextState) applyTargetState(serviceId, nextState)
+                  updateResult(serviceId, { status: 'succeeded', error: null })
+                } else {
+                  updateResult(serviceId, { status: 'failed', error: item.error || { code: 'BATCH_ITEM_FAILED', message: 'The item failed.' } })
+                }
+              }
             } catch (error) {
-              updateResult(serviceId, { status: 'failed', error })
+              for (const serviceId of eligibleIds) updateResult(serviceId, { status: 'failed', error })
             }
           }
-        }
-        try {
-          const workerCount = Math.min(BULK_CONCURRENCY, eligibleIds.length)
-          await Promise.all(Array.from({ length: workerCount }, () => worker()))
         } finally {
           bulkInFlightRef.current = false
           setBulkState((previous) => {
@@ -3630,7 +4035,7 @@ window.__ModuleLoader__.load({
           ),
           h('div', {
             className: 'sd-log-viewport' + (wrapLines ? '' : ' sd-log-nowrap'),
-            ref: logViewportRef,
+            ref: bindLogViewport,
             role: 'region',
             'aria-label': activeLogsArePackage ? tr(t, 'packageLogs') : tr(t, 'runLogs'),
             tabIndex: 0,
@@ -3642,28 +4047,44 @@ window.__ModuleLoader__.load({
                   ? tr(t, activeLogsArePackage ? 'logWaitingPackage' : 'logWaitingRun')
                   : tr(t, activeLogsArePackage ? 'logEmptyPackage' : 'logEmptyRun'),
               )
-              : activeLogRows.map(({ entry, parts }) => h('div', {
-                key: entry.seq,
-                className: 'sd-log-line sd-log-' + entry.stream + (entry.stream === 'stdout' ? ' sd-log-stdout' : ''),
-              },
-              entry.stream !== 'stdout' ? h('span', {
-                className: 'sd-log-stream',
-                'aria-label': streamLabel(entry.stream),
-                title: streamLabel(entry.stream),
-              }, STREAM_SHORT[entry.stream] || 'SYS') : null,
-              h('span', { className: 'sd-log-text' },
-                parts.length === 0
-                  ? '\u00A0'
-                  : parts.map((part, index) => h('span', {
-                    key: index,
-                    className: part.className || undefined,
-                    style: part.style || undefined,
-                  }, part.text === '' ? '\u00A0' : part.text)),
-                entry.truncated && !String(entry.text || '').endsWith(' …')
-                  ? h('span', { className: 'sd-log-truncated' }, ' …')
-                  : null,
-              )),
-            ),
+              : h('div', { className: 'sd-log-content' },
+                virtualLog.topSpacer > 0 ? h('div', {
+                  key: 'top-spacer',
+                  className: 'sd-log-spacer sd-log-spacer-top',
+                  style: { height: virtualLog.topSpacer + 'px' },
+                  'aria-hidden': 'true',
+                }) : null,
+                activeLogRows.slice(virtualLog.renderStart, virtualLog.renderEnd).map(({ entry, parts }, offset) => h('div', {
+                  key: entry.seq,
+                  'data-log-seq': entry.seq,
+                  'data-log-index': virtualLog.renderStart + offset,
+                  className: 'sd-log-line sd-log-' + entry.stream + (entry.stream === 'stdout' ? ' sd-log-stdout' : ''),
+                },
+                entry.stream !== 'stdout' ? h('span', {
+                  className: 'sd-log-stream',
+                  'aria-label': streamLabel(entry.stream),
+                  title: streamLabel(entry.stream),
+                }, STREAM_SHORT[entry.stream] || 'SYS') : null,
+                h('span', { className: 'sd-log-text' },
+                  parts.length === 0
+                    ? '\u00A0'
+                    : parts.map((part, index) => h('span', {
+                      key: index,
+                      className: part.className || undefined,
+                      style: part.style || undefined,
+                    }, part.text === '' ? '\u00A0' : part.text)),
+                  entry.truncated && !String(entry.text || '').endsWith(' …')
+                    ? h('span', { className: 'sd-log-truncated' }, ' …')
+                    : null,
+                )),
+              ),
+                virtualLog.bottomSpacer > 0 ? h('div', {
+                  key: 'bottom-spacer',
+                  className: 'sd-log-spacer sd-log-spacer-bottom',
+                  style: { height: virtualLog.bottomSpacer + 'px' },
+                  'aria-hidden': 'true',
+                }) : null,
+              ),
           ),
           h('div', { className: 'sd-log-foot' },
             tr(t, 'logLimit', { entries: logLimit.entries || DEFAULT_LIMIT.entries, kb }),
@@ -5101,6 +5522,10 @@ window.__ModuleLoader__.load({
         createAnsiState,
         parseAnsiSegments,
         buildLogParts,
+        createLogRowCache,
+        resetLogRowCache,
+        syncLogRowCache,
+        parseLogRow,
         plainLogParts,
         sanitizeLogFragment,
       }),

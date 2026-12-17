@@ -261,6 +261,140 @@ test('ANSI log parsing is stateful per stream, strips unsafe controls, and keeps
   assert.equal(rows[3].parts[0].text, 'system-must-not-inherit')
 })
 
+test('incremental log cache parses only new suffixes, preserves retained ANSI state across hundreds of lines, and drops evicted or old-owner rows', async () => {
+  const { plugin } = await loadClient()
+  const helpers = plugin.__test
+  const entries = [
+    { seq: 1, stream: 'stdout', text: '\u001b[31mred-start' },
+    { seq: 2, stream: 'stderr', text: 'plain-stderr' },
+    { seq: 3, stream: 'system', text: '\u001b[32msystem-only' },
+    { seq: 4, stream: 'stdout', text: 'still-red-from-one' },
+    { seq: 5, stream: 'stdout', text: '\u001b[0mplain-after-reset' },
+    { seq: 6, stream: 'stderr', text: '\u001b[1mstderr-owned-state' },
+    { seq: 7, stream: 'stderr', text: 'still-bold-stderr' },
+  ]
+  const built = helpers.buildLogParts(entries)
+  const cache = helpers.createLogRowCache()
+  const first = helpers.syncLogRowCache(cache, entries, 'svc-a|0|0')
+  assert.equal(first.length, entries.length)
+  for (let index = 0; index < entries.length; index += 1) {
+    assert.equal(first[index].entry, entries[index])
+    assert.deepEqual(first[index].parts, built[index].parts)
+  }
+  // A suffix append reuses every retained row object and continues the
+  // per-stream ANSI state without reparsing the history.
+  entries.push({ seq: 8, stream: 'stdout', text: 'plain-stdout-after-reset' })
+  entries.push({ seq: 9, stream: 'stderr', text: 'still-bold-stderr-2' })
+  const appended = helpers.syncLogRowCache(cache, entries, 'svc-a|0|0')
+  for (let index = 0; index < first.length; index += 1) assert.equal(appended[index], first[index])
+  assert.equal(appended[7].parts[0].style, undefined)
+  assert.equal(appended[8].parts[0].style.fontWeight, 650)
+  assert.equal(cache.rows.size, entries.length)
+
+  // Hundreds of retained plain lines must not reset stream state.
+  const bulk = [{ seq: 10, stream: 'stdout', text: '\u001b[36mcyan-across-hundreds' }]
+  for (let seq = 11; seq <= 350; seq += 1) bulk.push({ seq, stream: 'stdout', text: `plain-${seq}` })
+  const withBulk = entries.concat(bulk)
+  helpers.syncLogRowCache(cache, withBulk, 'svc-a|0|0')
+  assert.equal(cache.rows.get(350).parts[0].style.color, 'var(--sd-ansi-cyan)')
+  // Prefix eviction keeps the still-retained parsed objects and keeps using
+  // the stream state established before the evicted prefix.
+  const retained = withBulk.slice(120)
+  const evicted = helpers.syncLogRowCache(cache, retained, 'svc-a|0|0')
+  assert.equal(evicted[0].entry.seq, 121)
+  assert.equal(evicted[0].parts[0].style.color, 'var(--sd-ansi-cyan)')
+  assert.equal(cache.rows.size, retained.length)
+  assert.equal(cache.rows.has(1), false)
+  retained.push({ seq: 351, stream: 'stdout', text: 'still-cyan-after-eviction' })
+  const afterEviction = helpers.syncLogRowCache(cache, retained, 'svc-a|0|0')
+  assert.equal(afterEviction[afterEviction.length - 1].parts[0].style.color, 'var(--sd-ansi-cyan)')
+  assert.equal(cache.rows.size, retained.length)
+
+  // Clear resets streams even when the same key later receives higher seqs.
+  const cleared = helpers.syncLogRowCache(cache, [], 'svc-a|0|0')
+  assert.equal(cleared.length, 0)
+  assert.equal(cache.rows.size, 0)
+  assert.equal(cache.states.stdout.fg, null)
+  assert.equal(cache.states.stderr.bold, false)
+  const restarted = helpers.syncLogRowCache(cache, [{ seq: 1001, stream: 'stdout', text: 'fresh-no-style' }], 'svc-a|0|0')
+  assert.equal(restarted[0].parts[0].style, undefined)
+
+  // A new owner/reset key releases all rows and states for the old owner.
+  helpers.syncLogRowCache(cache, withBulk, 'svc-b|1|1')
+  assert.equal(cache.key, 'svc-b|1|1')
+  assert.equal(cache.rows.size, withBulk.length)
+  const owner = helpers.syncLogRowCache(cache, [
+    { seq: 1, stream: 'stdout', text: '\u001b[31mowner-b-red' },
+  ], 'svc-b|1|1')
+  assert.equal(owner.length, 1)
+  assert.equal(owner[0].parts[0].style.color, 'var(--sd-ansi-red)')
+  helpers.resetLogRowCache(cache, 'svc-c|2|2')
+  assert.equal(cache.rows.size, 0)
+  assert.equal(cache.lastSeq, null)
+})
+
+test('incremental log cache resets both ANSI streams at sequence gaps while preserving cached rows and continuous prefix-eviction state', async () => {
+  const { plugin } = await loadClient()
+  const helpers = plugin.__test
+  const cache = helpers.createLogRowCache()
+  const key = 'svc-gap|1|0'
+  const initial = [
+    { seq: 1, stream: 'stdout', text: '\u001b[31mred-before-gap' },
+    { seq: 2, stream: 'stderr', text: '\u001b[1mbold-before-gap' },
+  ]
+  const before = helpers.syncLogRowCache(cache, initial, key)
+  assert.equal(before[0].parts[0].style.color, 'var(--sd-ansi-red)')
+  assert.equal(before[1].parts[0].style.fontWeight, 650)
+
+  // The observation jumps from seq 2 to seq 10/11: lines in between may have
+  // contained an SGR reset, so new stdout/stderr text must start unstyled.
+  // The retained rows before the gap keep their parsed styles/identity.
+  const gap = [
+    ...initial,
+    { seq: 10, stream: 'stdout', text: 'plain-stdout-after-gap' },
+    { seq: 11, stream: 'stderr', text: 'plain-stderr-after-gap' },
+  ]
+  const afterGap = helpers.syncLogRowCache(cache, gap, key)
+  assert.equal(afterGap[0], before[0])
+  assert.equal(afterGap[1], before[1])
+  assert.equal(afterGap[0].parts[0].style.color, 'var(--sd-ansi-red)')
+  assert.equal(afterGap[1].parts[0].style.fontWeight, 650)
+  assert.equal(afterGap[2].parts[0].style, undefined)
+  assert.equal(afterGap[3].parts[0].style, undefined)
+  assert.equal(cache.states.stdout.fg, null)
+  assert.equal(cache.states.stderr.bold, false)
+
+  // A new suffix after the gap establishes fresh state; subsequent continuous
+  // lines inherit it. Later prefix eviction (no seq jump) keeps that state.
+  const continued = [
+    ...gap,
+    { seq: 12, stream: 'stdout', text: '\u001b[36mcyan-after-gap' },
+    { seq: 13, stream: 'stdout', text: 'cyan-continuation' },
+  ]
+  const afterContinue = helpers.syncLogRowCache(cache, continued, key)
+  assert.equal(afterContinue[0], before[0])
+  assert.equal(afterContinue[4].parts[0].style.color, 'var(--sd-ansi-cyan)')
+  assert.equal(afterContinue[5].parts[0].style.color, 'var(--sd-ansi-cyan)')
+  const evicted = continued.slice(2)
+  const afterEvict = helpers.syncLogRowCache(cache, evicted, key)
+  assert.equal(afterEvict[0].entry.seq, 10)
+  assert.equal(afterEvict.at(-1).parts[0].style.color, 'var(--sd-ansi-cyan)')
+  const appended = [...evicted, { seq: 14, stream: 'stdout', text: 'still-cyan-after-evict' }]
+  const afterAppend = helpers.syncLogRowCache(cache, appended, key)
+  assert.equal(afterAppend.at(-1).parts[0].style.color, 'var(--sd-ansi-cyan)')
+  assert.equal(cache.rows.has(2), false, 'evicted prefix rows are released')
+  assert.equal(cache.rows.size, appended.length)
+
+  // An interior jump within one snapshot also resets the state at that row.
+  const interiorKey = 'svc-interior|1|0'
+  const interior = helpers.syncLogRowCache(cache, [
+    { seq: 100, stream: 'stdout', text: '\u001b[31mred' },
+    { seq: 102, stream: 'stdout', text: 'after-missing-101' },
+  ], interiorKey)
+  assert.equal(interior[0].parts[0].style.color, 'var(--sd-ansi-red)')
+  assert.equal(interior[1].parts[0].style, undefined)
+})
+
 test('plain Spring Boot and Maven lines get timestamp, thread, level, logger, and stack styling without changing text', async () => {
   const { plugin } = await loadClient()
   const helpers = plugin.__test
