@@ -20,7 +20,8 @@
     "icon.svg",
     "locale",
     "README.md",
-    "LICENSE"
+    "LICENSE",
+    "THIRD_PARTY_NOTICES.md"
   ],
   "scripts": {
     "test": "node --test test/*.test.js",

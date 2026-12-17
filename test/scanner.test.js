@@ -2,8 +2,8 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs/promises'
 import path from 'node:path'
-import { makeTempDirectory, makeWorkspace } from './helpers.js'
-import { scanWorkspace } from '../lib/scanner.js'
+import { makeTempDirectory, makeWorkspace, writeFiles } from './helpers.js'
+import { __scannerInternals, scanWorkspace } from '../lib/scanner.js'
 
 const SPRING_VERSION = '3.5.14'
 
@@ -366,4 +366,92 @@ test('an external wrapper symlink is ignored rather than executed', async (t) =>
   assert.match(service.command, /^mvn -f pom\.xml spring-boot:run /)
   assert.ok(!service.hints.includes('parent-wrapper'))
   assert.ok(result.stats.skippedSymlinks >= 1)
+})
+
+const springBootCopy = (directory, className) => {
+  const prefix = directory ? directory + '/' : ''
+  return {
+    [`${prefix}pom.xml`]: `<project>
+      <modelVersion>4.0.0</modelVersion>
+      <parent><groupId>org.springframework.boot</groupId><artifactId>spring-boot-starter-parent</artifactId><version>${SPRING_VERSION}</version></parent>
+      <artifactId>copy</artifactId>
+    </project>`,
+    [`${prefix}src/main/java/demo/${className}.java`]: `package demo;
+      import org.springframework.boot.SpringApplication;
+      import org.springframework.boot.autoconfigure.SpringBootApplication;
+      @SpringBootApplication
+      public class ${className} {
+        public static void main(String[] args) { SpringApplication.run(${className}.class, args); }
+      }`,
+  }
+}
+
+const nodeCopy = (directory) => ({
+  [`${directory}/package.json`]: JSON.stringify({ name: 'copy', scripts: { dev: 'vite' } }),
+  [`${directory}/index.html`]: '<div id="app"></div>\n',
+})
+
+test('tmp and temp directory copies are skipped at any depth and case without hiding real entries or tmp-app', async (t) => {
+  const root = await workspace(t, {
+    ...springBootCopy('', 'RealApplication'),
+    ...nodeCopy('tmp-app'),
+    ...nodeCopy('apps/portal'),
+    ...springBootCopy('tmp/copy', 'TmpCopyApplication'),
+    ...nodeCopy('services/TEMP/copy'),
+    ...nodeCopy('apps/portal/Tmp/copy'),
+    ...nodeCopy('apps/portal/temp/copy'),
+  })
+
+  const walked = await __scannerInternals.walk(root, {})
+  const relativeFiles = walked.files.map((file) => path.relative(root, file).split(path.sep).join('/'))
+  assert.ok(walked.counts.skippedDirectories >= 4)
+  assert.ok(relativeFiles.includes('tmp-app/package.json'))
+  assert.ok(relativeFiles.includes('apps/portal/package.json'))
+  assert.ok(relativeFiles.includes('pom.xml'))
+  for (const file of relativeFiles) {
+    assert.equal(file.split('/').some((segment) => /^(?:tmp|temp)$/i.test(segment)), false, `temporary path leaked: ${file}`)
+  }
+
+  const result = await scanWorkspace(root)
+  assert.deepEqual(result.services.map((service) => `${service.group}:${service.relativePath}`).sort(), [
+    'node:apps/portal',
+    'node:tmp-app',
+    'spring-boot-maven:.',
+  ])
+  assert.ok(result.services.some((service) => service.group === 'spring-boot-maven' && service.name === 'RealApplication'))
+  assert.equal(result.services.some((service) => /(?:^|\/)(?:tmp|temp)(?:\/|$)/i.test(service.relativePath)), false)
+})
+
+test('a workspace root itself named tmp is scanned while its nested tmp copies are skipped', async (t) => {
+  const parent = await makeTempDirectory('scan-root-parent-')
+  t.after(() => fs.rm(parent, { recursive: true, force: true }))
+  const root = path.join(parent, 'tmp')
+  await writeFiles(root, {
+    ...nodeCopy('app'),
+    ...nodeCopy('tmp/copy'),
+    ...springBootCopy('TEMP/copy', 'UpperCopyApplication'),
+  })
+
+  const walked = await __scannerInternals.walk(root, {})
+  assert.ok(walked.counts.skippedDirectories >= 2)
+  const relativeFiles = walked.files.map((file) => path.relative(root, file).split(path.sep).join('/'))
+  assert.ok(relativeFiles.includes('app/package.json'))
+  assert.ok(relativeFiles.every((file) => !/^(?:tmp|TEMP)\//.test(file)))
+
+  const result = await scanWorkspace(root)
+  assert.deepEqual(result.services.map((service) => `${service.group}:${service.relativePath}`), ['node:app'])
+})
+
+test('.NET project language description uses case-insensitive project extensions', async (t) => {
+  const root = await workspace(t, {
+    'csharp/App.csproj': '<Project Sdk="Microsoft.NET.Sdk.Web"></Project>',
+    'fsharp/App.FSPROJ': '<Project Sdk="Microsoft.NET.Sdk.Web"></Project>',
+    'visual-basic/App.VBPROJ': '<Project Sdk="Microsoft.NET.Sdk.Web"></Project>',
+  })
+  const result = await scanWorkspace(root)
+  const byPath = Object.fromEntries(result.services.map((service) => [service.relativePath, service]))
+  assert.equal(byPath.csharp.description, 'C# · ASP.NET Core')
+  assert.equal(byPath.fsharp.description, 'F# · ASP.NET Core')
+  assert.equal(byPath['visual-basic'].description, 'VB.NET · ASP.NET Core')
+  assert.ok(result.services.every((service) => service.group === 'dotnet'))
 })

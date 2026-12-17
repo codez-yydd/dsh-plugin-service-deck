@@ -100,10 +100,14 @@ test('host resolves Session workspace, shares one runtime across chats, and isol
   assert.equal(service.removed, false)
   assert.deepEqual(Object.keys(service).sort(), [
     'command', 'description', 'group', 'groupLabel', 'hints', 'id', 'missingTools',
-    'name', 'relativePath', 'removed', 'technology',
+    'name', 'package', 'relativePath', 'removed', 'technology',
   ])
+  assert.deepEqual(Object.keys(service.package).sort(), [
+    'available', 'command', 'expectedOutput', 'kind', 'missingTools', 'reason', 'supported', 'tool',
+  ])
+  assert.equal('args' in service.package, false)
   const serialized = JSON.stringify(catalog.payload)
-  for (const forbidden of ['"launch"', '"cwd"', '"sources"', '"signature"']) {
+  for (const forbidden of ['"launch"', '"cwd"', '"sources"', '"signature"', '"packagePlan"', '"args"']) {
     assert.ok(!serialized.includes(forbidden))
   }
 

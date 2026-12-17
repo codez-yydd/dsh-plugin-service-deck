@@ -64,3 +64,21 @@ test('clear empties entries and partial lines but keeps monotonically increasing
   store.flush('stdout')
   assert.deepEqual(store.snapshot(0).entries.map((entry) => entry.text), ['after'])
 })
+
+test('only JVM startup diagnostic prefixes are filtered; business stderr, UTF-8 text and ANSI stay intact', () => {
+  const store = new BoundedLogStore({
+    maxEntries: 10, maxBytes: 4096, maxLineBytes: 200,
+    ignoreLinePrefixes: ['Picked up JAVA_TOOL_OPTIONS: '],
+  })
+  store.appendChunk('stderr', 'Picked up JAVA_TOOL_OPTIONS: -Dreview.parent=secret -Dfile.encoding=UTF-8\r\n')
+  store.appendChunk('stderr', '真实错误 🚀 \u001b[31mred\u001b[0m\n')
+  store.appendChunk('stdout', '业务输出里提到 Picked up JAVA_TOOL_OPTIONS: 也必须保留\n')
+  assert.deepEqual(store.snapshot(0).entries.map((entry) => [entry.stream, entry.text]), [
+    ['stderr', '真实错误 🚀 \u001b[31mred\u001b[0m'],
+    ['stdout', '业务输出里提到 Picked up JAVA_TOOL_OPTIONS: 也必须保留'],
+  ])
+  const split = new BoundedLogStore({ maxEntries: 10, maxBytes: 4096, maxLineBytes: 200 })
+  split.appendChunk('stdout', '中文😀 ')
+  split.appendChunk('stdout', '第二段 🚀\n')
+  assert.deepEqual(split.snapshot(0).entries.map((entry) => entry.text), ['中文😀 第二段 🚀'])
+})

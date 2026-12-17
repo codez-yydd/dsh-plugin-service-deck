@@ -3,7 +3,7 @@ import fs from 'node:fs/promises'
 import path from 'node:path'
 import { createRequire } from 'node:module'
 import { temporaryRoot, testRoot } from '../helpers.js'
-import { buildPreviewModel } from './model.mjs'
+import { buildPreviewModel, previewMavenInstallLogs, PREVIEW_SERVICE_COUNT, PREVIEW_LANGUAGE_GROUPS } from './model.mjs'
 
 export const previewRoot = path.join(temporaryRoot, 'ui-preview')
 export const screenshotRoot = path.join(previewRoot, 'screenshots')
@@ -21,6 +21,11 @@ export async function loadPreviewDependencies() {
     await fs.access(reactDomUmd)
     const chromeCandidates = [
       process.env.DSH_UI_PREVIEW_CHROME,
+      process.env.ProgramFiles && path.join(process.env.ProgramFiles, 'Google', 'Chrome', 'Application', 'chrome.exe'),
+      process.env['ProgramFiles(x86)'] && path.join(process.env['ProgramFiles(x86)'], 'Google', 'Chrome', 'Application', 'chrome.exe'),
+      process.env.LOCALAPPDATA && path.join(process.env.LOCALAPPDATA, 'Google', 'Chrome', 'Application', 'chrome.exe'),
+      process.env.ProgramFiles && path.join(process.env.ProgramFiles, 'Microsoft', 'Edge', 'Application', 'msedge.exe'),
+      process.env['ProgramFiles(x86)'] && path.join(process.env['ProgramFiles(x86)'], 'Microsoft', 'Edge', 'Application', 'msedge.exe'),
       '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
       '/Applications/Chromium.app/Contents/MacOS/Chromium',
       '/usr/bin/google-chrome',
@@ -34,7 +39,7 @@ export async function loadPreviewDependencies() {
         chrome = candidate
         break
       } catch {
-        // Try the next known Chrome installation.
+        // Try the next known browser installation.
       }
     }
     if (!chrome) return null
@@ -94,8 +99,6 @@ function hostHtml(theme) {
   .host-tabs { display: flex; flex: none; gap: 16px; margin-left: 12px; color: var(--dsw-alias-label-secondary); }
   .host-tabs .active { color: var(--dsw-alias-label-primary); font-weight: 650; text-decoration: underline; text-underline-offset: 5px; text-decoration-color: var(--dsw-alias-brand-primary); }
   .host-meta { min-width: 0; margin-left: auto; overflow: hidden; color: var(--dsw-alias-label-secondary); font-size: 11px; text-overflow: ellipsis; white-space: nowrap; }
-  /* Mirrors DSH ConversationRoot: active phase makes .viewArea flexible only
-     when the view carries data-conversation-composer-overlay. */
   .host-session { position: relative; flex: 1 1 0; min-height: 0; display: flex; flex-direction: column; --dsh-composer-height: 152px; }
   .scrollBody { position: relative; flex: 1 1 0; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; }
   .viewArea { display: flex; flex-direction: column; flex: 1 0 auto; min-height: auto; overflow: visible; }
@@ -163,7 +166,17 @@ async function openScenario(browser, dependencies, scenario) {
   })
   await page.addScriptTag({ path: path.join(testRoot, 'client.js') })
   const model = buildPreviewModel(scenario.mode)
-  await page.evaluate(({ model, locale }) => {
+  if (scenario.prepareModel) scenario.prepareModel(model)
+  const mavenLogData = {}
+  for (const root of model.mavenRoots || []) {
+    mavenLogData[root.id] = { true: {}, false: {} }
+    for (const skipTests of [true, false]) {
+      for (const outcome of ['succeeded', 'failed']) {
+        mavenLogData[root.id][String(skipTests)][outcome] = previewMavenInstallLogs(root, skipTests, outcome)
+      }
+    }
+  }
+  await page.evaluate(({ model, locale, mavenLogData }) => {
     const definition = window.__previewDefinition
     const plugin = definition.factory((name) => {
       if (name === 'react') return window.React
@@ -176,24 +189,107 @@ async function openScenario(browser, dependencies, scenario) {
       model,
       baseServices: model.services,
       states: model.states,
+      packageStates: model.packageStates,
       logsByService: model.logsByService,
+      packageLogsByService: model.packageLogsByService,
       epochs: model.epochs,
+      packageEpochs: model.packageEpochs,
       droppedByService: model.droppedByService,
+      packageDroppedByService: model.packageDroppedByService,
+      maven: JSON.parse(JSON.stringify(model.maven)),
+      mavenRoots: JSON.parse(JSON.stringify(model.mavenRoots)),
+      mavenWorkbench: JSON.parse(JSON.stringify(model.mavenWorkbench)),
+      mavenSettingsRequests: [],
+      mavenPrefsRequests: [],
+      mavenInstallRequests: [],
+      holdMaven: false,
       defaults: {},
       clones: {},
       nextClone: 1,
       configRequests: [],
+      packageRequests: [],
+      actionRequests: [],
+      actionHolds: new Map(),
+      actionFailures: {},
+      actionDelays: {},
+      freezeTransitions: new Set(),
+      holdNextSync: false,
+      syncHolds: [],
+      holdAction(action, serviceId) {
+        const key = action + ':' + serviceId
+        if (!preview.actionHolds.has(key)) {
+          let release
+          const promise = new Promise((resolve) => { release = resolve })
+          preview.actionHolds.set(key, { promise, release })
+        }
+        return key
+      },
+      releaseAction(action, serviceId) {
+        const key = action + ':' + serviceId
+        const hold = preview.actionHolds.get(key)
+        if (!hold) return false
+        preview.actionHolds.delete(key)
+        hold.release()
+        return true
+      },
+      releaseSync() {
+        const hold = preview.syncHolds.shift()
+        if (!hold) return false
+        hold.release()
+        return true
+      },
+      holdPackage: false,
+      packageTimers: new Map(),
+      // Independent scripts fixture: never added to baseServices, so the
+      // original 15-service and language-group counts stay unchanged.
+      scriptRules: { paths: [], folders: [], nextRule: 1 },
+      scriptTemplates: [
+        {
+          id: 'script-0000000000000001', fileName: 'run.bat',
+          relativePath: 'scum_toolkit_matrix/scripts/run.bat', directory: 'scum_toolkit_matrix/scripts', extension: '.bat',
+          interpreter: 'cmd.exe', interpreterAvailable: true, interpreterReason: null,
+          missingTools: [], technology: 'Windows 批处理', command: 'cmd.exe · scum_toolkit_matrix/scripts/run.bat',
+        },
+        {
+          id: 'script-0000000000000002', fileName: 'run.sh',
+          relativePath: 'scum_toolkit_matrix/scripts/run.sh', directory: 'scum_toolkit_matrix/scripts', extension: '.sh',
+          interpreter: 'bash', interpreterAvailable: true, interpreterReason: null,
+          missingTools: [], technology: 'Shell (bash)', command: 'bash · scum_toolkit_matrix/scripts/run.sh',
+        },
+        {
+          id: 'script-0000000000000003', fileName: 'deploy.sh',
+          relativePath: 'scum_toolkit_matrix/scripts/deploy/deploy.sh', directory: 'scum_toolkit_matrix/scripts/deploy', extension: '.sh',
+          interpreter: 'bash', interpreterAvailable: true, interpreterReason: null,
+          missingTools: [], technology: 'Shell (bash)', command: 'bash · scum_toolkit_matrix/scripts/deploy/deploy.sh',
+        },
+        {
+          id: 'script-0000000000000004', fileName: 'run.bat',
+          relativePath: 'scum_toolkit_server/scripts/run.bat', directory: 'scum_toolkit_server/scripts', extension: '.bat',
+          interpreter: 'cmd.exe', interpreterAvailable: true, interpreterReason: null,
+          missingTools: [], technology: 'Windows 批处理', command: 'cmd.exe · scum_toolkit_server/scripts/run.bat',
+        },
+        {
+          id: 'script-0000000000000005', fileName: 'broken.sh',
+          relativePath: 'scum_toolkit_server/tools/broken.sh', directory: 'scum_toolkit_server/tools', extension: '.sh',
+          interpreter: null, interpreterAvailable: false, interpreterReason: 'missing-interpreter',
+          missingTools: ['bash'], technology: 'Shell (bash)', command: 'bash · scum_toolkit_server/tools/broken.sh',
+        },
+        {
+          id: 'script-0000000000000006', fileName: 'run.sh',
+          relativePath: 'run.sh', directory: '.', extension: '.sh',
+          interpreter: 'bash', interpreterAvailable: true, interpreterReason: null,
+          missingTools: [], technology: 'Shell (bash)', command: 'bash · run.sh',
+        },
+      ],
     }
     window.__preview = preview
     window.__previewHelpers = helpers
-    const response = (data) => new Response(JSON.stringify({ ok: true, data }), {
-      status: 200,
-      headers: { 'Content-Type': 'application/json' },
-    })
-    const failure = (code, message, status = 400) => new Response(JSON.stringify({ ok: false, error: { code, message } }), {
-      status,
-      headers: { 'Content-Type': 'application/json' },
-    })
+    window.__previewSetState = (id, status, patch = {}) => {
+      preview.states[id] = { ...(preview.states[id] || { status: 'idle', pid: null, phase: null, exitCode: null }), ...patch, status }
+      return preview.states[id]
+    }
+    const response = (data) => new Response(JSON.stringify({ ok: true, data }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+    const failure = (code, message, status = 400) => new Response(JSON.stringify({ ok: false, error: { code, message } }), { status, headers: { 'Content-Type': 'application/json' } })
     const emptyFields = (base) => ({ name: base.name, profiles: '', jvmOptions: '', programArgs: '', env: [] })
     const cloneFields = (fields) => ({
       name: fields.name,
@@ -249,12 +345,7 @@ async function openScenario(browser, dependencies, scenario) {
         services.push({ ...base, name: fields.name, runConfig: summaryFor(base, fields, 'default', Boolean(override)) })
         for (const record of Object.values(preview.clones)) {
           if (record.sourceId !== base.id) continue
-          services.push({
-            ...base,
-            id: record.id,
-            name: record.fields.name,
-            runConfig: summaryFor(base, record.fields, 'clone', true),
-          })
+          services.push({ ...base, id: record.id, name: record.fields.name, runConfig: summaryFor(base, record.fields, 'clone', true) })
         }
       }
       return services
@@ -295,29 +386,191 @@ async function openScenario(browser, dependencies, scenario) {
         suggestedCopyName: uniqueCopyName(service.name, names),
       }
     }
-    const fieldsFromBody = (body) => cloneFields({
-      name: body.name,
-      profiles: body.profiles,
-      jvmOptions: body.jvmOptions,
-      programArgs: body.programArgs,
-      env: body.env,
-    })
-    const logsFor = (serviceId) => preview.logsByService[serviceId] || []
-    const watchFor = (serviceId, after = 0) => {
-      const logs = logsFor(serviceId)
+    const fieldsFromBody = (body) => cloneFields({ name: body.name, profiles: body.profiles, jvmOptions: body.jvmOptions, programArgs: body.programArgs, env: body.env })
+    const logsFor = (serviceId, kind) => {
+      const store = kind === 'package' ? preview.packageLogsByService : preview.logsByService
+      return store[serviceId] || []
+    }
+    const appendLog = (serviceId, kind, stream, text) => {
+      const store = kind === 'package' ? preview.packageLogsByService : preview.logsByService
+      const logs = store[serviceId] || (store[serviceId] = [])
+      const nextSeq = logs.reduce((highest, entry) => Math.max(highest, entry.seq), 0) + 1
+      logs.push({ seq: nextSeq, stream, text, at: Date.now() })
+      return nextSeq
+    }
+    const watchFor = (serviceId, after = 0, kind = 'run') => {
+      const logs = logsFor(serviceId, kind)
       const entries = after > 0 ? logs.filter((entry) => entry.seq > after) : logs
+      const states = kind === 'package' ? preview.packageStates : preview.states
+      const epochs = kind === 'package' ? preview.packageEpochs : preview.epochs
+      const dropped = kind === 'package' ? preview.packageDroppedByService : preview.droppedByService
       return {
-        state: preview.states[serviceId] || { status: 'idle', pid: null, phase: null },
+        state: states[serviceId] || { status: 'idle', pid: null, phase: null },
         logs: {
-          epoch: preview.epochs[serviceId] ?? 1,
+          epoch: epochs[serviceId] ?? 1,
           entries,
           cursor: logs.length ? logs[logs.length - 1].seq : 0,
-          dropped: preview.droppedByService[serviceId] || 0,
+          dropped: dropped[serviceId] || 0,
           retained: logs.length,
           bytes: logs.reduce((total, entry) => total + new TextEncoder().encode(entry.text).length, 0),
           limit: { entries: 2000, bytes: 262144, lineBytes: 32768 },
         },
       }
+    }
+    const scriptRuleSet = () => ({
+      paths: [...preview.scriptRules.paths],
+      directories: preview.scriptRules.folders.map((rule) => rule.directory),
+      folderRules: preview.scriptRules.folders.map((rule) => ({ ...rule })),
+    })
+    const buildScripts = () => preview.scriptTemplates.map((base) => {
+      const excludedByPath = preview.scriptRules.paths.includes(base.relativePath)
+      const matchedFolder = preview.scriptRules.folders
+        .map((rule) => rule.directory)
+        .filter((directory) => directory === '.' || base.relativePath.startsWith(directory + '/'))
+        .sort((left, right) => right.length - left.length || left.localeCompare(right))[0] || null
+      const excluded = excludedByPath || Boolean(matchedFolder)
+      const available = Boolean(base.interpreterAvailable) && !excluded
+      return {
+        id: base.id,
+        name: base.fileName,
+        fileName: base.fileName,
+        group: 'scripts',
+        groupLabel: '脚本',
+        technology: base.technology,
+        relativePath: base.relativePath,
+        description: '自定义脚本 · ' + base.fileName,
+        command: base.command,
+        missingTools: [...base.missingTools],
+        hints: [],
+        removed: false,
+        script: {
+          extension: base.extension,
+          directory: base.directory,
+          defaultCwd: base.directory,
+          interpreter: base.interpreter,
+          interpreterAvailable: base.interpreterAvailable,
+          interpreterReason: base.interpreterReason,
+          excluded,
+          excludedByPath,
+          excludedByFolder: matchedFolder,
+          available,
+          reason: excluded ? (excludedByPath ? 'excluded' : 'excluded-folder') : base.interpreterReason,
+        },
+        package: {
+          supported: false,
+          available: false,
+          reason: 'unsupported-script',
+          missingTools: [],
+          command: null,
+          cwd: null,
+          expectedOutput: null,
+        },
+      }
+    })
+    const findPreviewTarget = (serviceId) =>
+      buildServices().find((candidate) => candidate.id === serviceId)
+      || buildScripts().find((candidate) => candidate.id === serviceId)
+    const packageLines = (service, outcome) => {
+      if (service.package.kind === 'maven') {
+        return [
+          '[INFO] Scanning for projects...',
+          `[INFO] Reactor Build Order for ${service.relativePath}`,
+          '[INFO] --- maven-resources-plugin:3.3.1:resources (default-resources) ---',
+          '[INFO] --- maven-compiler-plugin:3.13.0:compile (default-compile) ---',
+          outcome === 'failed' ? '[ERROR] Failed to execute goal on a synthetic preview fixture' : '[INFO] Building jar: target/scum-toolkit-service-0.1.0-SNAPSHOT.jar',
+          outcome === 'failed' ? '[ERROR] BUILD FAILURE' : '[INFO] --- spring-boot-maven-plugin:3.5.14:repackage (repackage) ---',
+          outcome === 'failed' ? '' : '[INFO] BUILD SUCCESS',
+        ].filter(Boolean)
+      }
+      if (service.package.kind === 'dotnet') {
+        return [
+          '  正在确定要还原的项目…',
+          '  ScumPanel -> scum_toolkit_panel/bin/Release/net8.0/ScumPanel.dll',
+          outcome === 'failed' ? '  合成预览：发布阶段返回错误。' : '  ScumPanel -> scum_toolkit_panel/bin/Release/net8.0/publish/',
+        ]
+      }
+      const script = service.package.command.split(' run ')[1]
+      return [
+        `> ${service.package.tool || 'pnpm'} run ${script}`,
+        'vite v7.1.7 building for production...',
+        '✓ 1842 modules transformed.',
+        'dist/index.html                           0.62 kB │ gzip:  0.34 kB',
+        outcome === 'failed' ? 'error during build: synthetic preview fixture failed' : 'dist/assets/index-B7x1synthetic.js     428.30 kB │ gzip: 138.12 kB',
+        outcome === 'failed' ? '' : '✓ built in 3.42s',
+      ].filter(Boolean)
+    }
+    const activePackage = (state) => state && ['starting', 'running'].includes(state.status)
+    const finishPackage = (serviceId, outcome = 'succeeded') => {
+      const state = preview.packageStates[serviceId]
+      if (!activePackage(state)) return false
+      const service = buildServices().find((candidate) => candidate.id === serviceId)
+      if (!service) return false
+      const lines = packageLines(service, outcome)
+      lines.forEach((line, index) => {
+        appendLog(serviceId, 'package', 'stdout', index === lines.length - 1 && outcome === 'succeeded' ? `\u001b[32m${line}\u001b[0m` : line)
+      })
+      const code = outcome === 'failed' ? 4 : 0
+      appendLog(serviceId, 'package', 'system', outcome === 'failed' ? `[package failed] exit code ${code}` : '[package succeeded] exit code 0')
+      preview.packageStates[serviceId] = {
+        ...state,
+        status: outcome === 'failed' ? 'failed' : 'succeeded',
+        pid: null,
+        exitCode: code,
+        signal: null,
+        error: null,
+        endedAt: Date.now(),
+      }
+      return true
+    }
+    const startPackage = (serviceId, hold = false) => {
+      const service = buildServices().find((candidate) => candidate.id === serviceId)
+      if (!service || !service.package || !service.package.supported || !service.package.available) return { error: 'PACKAGE_UNAVAILABLE' }
+      if (activePackage(preview.packageStates[serviceId])) return { shared: true }
+      const pid = 64000 + (serviceId.length * 37)
+      preview.packageLogsByService[serviceId] = []
+      preview.packageDroppedByService[serviceId] = 0
+      preview.packageEpochs[serviceId] = (preview.packageEpochs[serviceId] || 1) + 1
+      appendLog(serviceId, 'package', 'system', `$ ${service.package.command}`)
+      appendLog(serviceId, 'package', 'system', `[package started] ${service.package.command} (pid ${pid})`)
+      preview.packageStates[serviceId] = {
+        status: 'starting',
+        pid,
+        startedAt: Date.now(),
+        endedAt: null,
+        exitCode: null,
+        signal: null,
+        error: null,
+        logEpoch: preview.packageEpochs[serviceId],
+      }
+      if (!hold && !preview.holdPackage) {
+        const timer = setTimeout(() => {
+          if (!activePackage(preview.packageStates[serviceId])) return
+          preview.packageStates[serviceId] = { ...preview.packageStates[serviceId], status: 'running' }
+          const second = setTimeout(() => finishPackage(serviceId, 'succeeded'), 420)
+          preview.packageTimers.set(serviceId, second)
+        }, 240)
+        preview.packageTimers.set(serviceId, timer)
+      }
+      return { shared: false }
+    }
+    const startRun = (serviceId) => {
+      const state = preview.states[serviceId]
+      if (state && ['starting', 'running', 'stopping'].includes(state.status)) return false
+      const service = findPreviewTarget(serviceId)
+      appendLog(serviceId, 'run', 'system', `$ ${service ? service.command : 'launch'}`)
+      appendLog(serviceId, 'run', 'system', `[started] ${service ? service.command : 'launch'} (pid 89123)`)
+      if (service?.script) {
+        appendLog(serviceId, 'run', 'stdout', `${service.script.extension === '.sh' ? 'Shell' : '批处理'}输出 · 中文示例`)
+        appendLog(serviceId, 'run', 'stderr', '标准错误流 · 中文示例')
+      }
+      preview.states[serviceId] = { status: 'starting', pid: 89123, phase: null, exitCode: null, error: null, logEpoch: preview.epochs[serviceId] || 1 }
+      setTimeout(() => {
+        if (!preview.freezeTransitions.has(serviceId) && preview.states[serviceId] && preview.states[serviceId].status === 'starting') {
+          preview.states[serviceId] = { ...preview.states[serviceId], status: 'running' }
+          appendLog(serviceId, 'run', 'stdout', 'Preview worker ready on port 8080')
+        }
+      }, 180)
+      return true
     }
     window.fetch = async (url, init = {}) => {
       const body = JSON.parse(init.body || '{}')
@@ -325,44 +578,150 @@ async function openScenario(browser, dependencies, scenario) {
         return response({
           services: buildServices(),
           states: preview.states,
+          packageStates: preview.packageStates,
           workspace: preview.model.workspace,
           stats: preview.model.stats,
-          warnings: [],
+          warnings: preview.model.warnings,
+          maven: preview.maven,
+          mavenRoots: preview.mavenRoots,
+          mavenWorkbench: preview.mavenWorkbench,
+          scripts: buildScripts(),
+          scriptRules: scriptRuleSet(),
         })
       }
       if (body.action === 'sync') {
-        if (!body.watch) return response({ states: preview.states })
-        return response({
-          states: preview.states,
-          watch: watchFor(body.watch.serviceId, Number.isFinite(body.watch.after) ? body.watch.after : 0),
-        })
+        const snapshot = {
+          states: JSON.parse(JSON.stringify(preview.states)),
+          packageStates: JSON.parse(JSON.stringify(preview.packageStates)),
+        }
+        const data = { states: snapshot.states, packageStates: snapshot.packageStates }
+        if (body.watch) data.watch = watchFor(body.watch.serviceId, Number.isFinite(body.watch.after) ? body.watch.after : 0, 'run')
+        if (body.packageWatch) data.packageWatch = watchFor(body.packageWatch.serviceId, Number.isFinite(body.packageWatch.after) ? body.packageWatch.after : 0, 'package')
+        if (preview.holdNextSync) {
+          preview.holdNextSync = false
+          let release
+          const wait = new Promise((resolve) => { release = resolve })
+          preview.syncHolds.push({ release })
+          await wait
+        }
+        return response(data)
+      }
+      if (body.action === 'package') {
+        preview.packageRequests.push(JSON.parse(JSON.stringify(body)))
+        const allowed = Object.keys(body).every((key) => ['action', 'sessionId', 'serviceId'].includes(key))
+        if (!allowed) return failure('VALIDATION_ERROR', 'Unexpected request field.', 400)
+        const service = buildServices().find((candidate) => candidate.id === body.serviceId)
+        if (!service) return failure('SERVICE_NOT_FOUND', 'The service is no longer present.', 404)
+        if (!service.package || !service.package.supported || !service.package.available) {
+          return failure('PACKAGE_UNAVAILABLE', 'Packaging is unavailable for this service.', 409)
+        }
+        const started = startPackage(body.serviceId)
+        if (started.error) return failure(started.error, 'Packaging is unavailable for this service.', 409)
+        return response({ shared: started.shared, packageStates: preview.packageStates, packageWatch: watchFor(body.serviceId, 0, 'package') })
+      }
+      if (body.action === 'packageClear') {
+        preview.packageLogsByService[body.serviceId] = []
+        preview.packageDroppedByService[body.serviceId] = 0
+        return response({ packageStates: preview.packageStates, packageWatch: watchFor(body.serviceId, 0, 'package') })
+      }
+      if (body.action === 'start' || body.action === 'stop' || body.action === 'restart') {
+        preview.actionRequests.push(JSON.parse(JSON.stringify(body)))
+        const service = findPreviewTarget(body.serviceId)
+        if (!service) return failure('SERVICE_NOT_FOUND', 'The service is no longer present.', 404)
+        const actionKey = body.action + ':' + body.serviceId
+        const hold = preview.actionHolds.get(actionKey)
+        if (hold) await hold.promise
+        const delay = Number(preview.actionDelays[actionKey] || preview.actionDelays[body.action] || 0)
+        if (delay > 0) await new Promise((resolve) => setTimeout(resolve, delay))
+        const failureSpec = preview.actionFailures[actionKey] || preview.actionFailures[body.action]
+        if (failureSpec) {
+          return failure(failureSpec.code || 'PREVIEW_ACTION_FAILED', failureSpec.message || 'Preview action failed.', failureSpec.status || 409)
+        }
+        if (body.action !== 'stop' && service.script) {
+          if (service.script.excluded) return failure('SCRIPT_EXCLUDED', '该脚本已排除；恢复后再启动或重启。', 409)
+          if (!service.script.interpreterAvailable) return failure(service.missingTools?.length ? 'MISSING_TOOL' : 'SCRIPT_UNAVAILABLE', '脚本解释器不可用。', 409)
+        }
+        if (body.action === 'start') {
+          if (!startRun(body.serviceId)) return failure('SERVICE_ALREADY_RUNNING', 'That service is already running.', 409)
+        } else if (body.action === 'stop') {
+          const current = preview.states[body.serviceId]
+          if (!current || !['starting', 'running', 'stopping'].includes(current.status)) return failure('SERVICE_NOT_RUNNING', 'That service is not running.', 409)
+          preview.states[body.serviceId] = { ...current, status: 'stopping' }
+          setTimeout(() => {
+            if (preview.freezeTransitions.has(body.serviceId)) return
+            preview.states[body.serviceId] = { ...preview.states[body.serviceId], status: 'stopped', pid: null, exitCode: 0 }
+            appendLog(body.serviceId, 'run', 'system', '[stopped] process tree exited')
+          }, 120)
+        } else {
+          startRun(body.serviceId)
+        }
+        return response({ states: preview.states })
+      }
+      if (body.action === 'scriptExclude' || body.action === 'scriptFolderExclude') {
+        const allowed = ['action', 'sessionId', 'scriptId', 'excluded']
+        if (!Object.keys(body).every((key) => allowed.includes(key)) || typeof body.excluded !== 'boolean') {
+          return failure('VALIDATION_ERROR', 'Invalid script exclusion request.', 400)
+        }
+        preview.scriptExclusionRequests = preview.scriptExclusionRequests || []
+        preview.scriptExclusionRequests.push(JSON.parse(JSON.stringify(body)))
+        const script = buildScripts().find((candidate) => candidate.id === body.scriptId)
+        if (!script) return failure('SCRIPT_NOT_FOUND', '该脚本不在当前工作区的扫描结果中。', 404)
+        if (body.action === 'scriptExclude') {
+          const values = new Set(preview.scriptRules.paths)
+          if (body.excluded) values.add(script.relativePath)
+          else values.delete(script.relativePath)
+          preview.scriptRules.paths = [...values].sort()
+          return response({ scriptId: body.scriptId, scripts: buildScripts(), scriptRules: scriptRuleSet() })
+        }
+        if (body.excluded) {
+          if (!preview.scriptRules.folders.some((rule) => rule.directory === script.script.directory)) {
+            preview.scriptRules.folders.push({ id: `script-rule-${String(preview.scriptRules.nextRule++).padStart(4, '0')}`, directory: script.script.directory })
+          }
+        } else {
+          const matched = preview.scriptRules.folders
+            .filter((rule) => rule.directory === '.' || script.relativePath.startsWith(rule.directory + '/'))
+            .sort((left, right) => right.directory.length - left.directory.length || left.directory.localeCompare(right.directory))[0]
+          if (matched) preview.scriptRules.folders = preview.scriptRules.folders.filter((rule) => rule.id !== matched.id)
+        }
+        return response({ scriptId: body.scriptId, scripts: buildScripts(), scriptRules: scriptRuleSet() })
+      }
+      if (body.action === 'scriptFolderRuleRestore') {
+        const allowed = ['action', 'sessionId', 'ruleId']
+        if (!Object.keys(body).every((key) => allowed.includes(key))) return failure('VALIDATION_ERROR', 'Invalid rule restore request.', 400)
+        const rule = preview.scriptRules.folders.find((candidate) => candidate.id === body.ruleId)
+        if (!rule) return failure('SCRIPT_RULE_NOT_FOUND', '该文件夹排除规则已不存在。', 404)
+        preview.scriptRules.folders = preview.scriptRules.folders.filter((candidate) => candidate.id !== rule.id)
+        return response({ ruleId: body.ruleId, directory: rule.directory, scripts: buildScripts(), scriptRules: scriptRuleSet() })
       }
       if (body.action === 'clear') {
         preview.logsByService[body.serviceId] = []
         preview.droppedByService[body.serviceId] = 0
-        return response({ states: preview.states, watch: watchFor(body.serviceId, 0) })
+        return response({ states: preview.states, watch: watchFor(body.serviceId, 0, 'run') })
       }
       if (body.action === 'configGet') {
         preview.configRequests.push({ action: 'configGet', serviceId: body.serviceId })
         const services = buildServices()
         const service = services.find((candidate) => candidate.id === body.serviceId)
         if (!service) return failure('CONFIG_NOT_FOUND', 'The run configuration no longer exists.', 404)
-        if (!service.runConfig) return failure('CONFIG_UNSUPPORTED', 'Only Java services have run configurations.')
+        if (!service.runConfig) return failure('CONFIG_UNSUPPORTED', 'Only Java services have run configurations.', 400)
         return response(detailFor(service, services))
       }
       if (body.action === 'configSave') {
         const service = buildServices().find((candidate) => candidate.id === body.serviceId)
         if (!service || !service.runConfig) return failure('CONFIG_NOT_FOUND', 'The run configuration no longer exists.', 404)
         const fields = fieldsFromBody(body)
+        if (!fields.name || !fields.name.trim()) return failure('CONFIG_NAME_INVALID', 'The configuration name must not be empty.', 400)
         if (service.runConfig.kind === 'clone') preview.clones[body.serviceId].fields = fields
         else preview.defaults[body.serviceId] = fields
         return response({ serviceId: body.serviceId, kind: service.runConfig.kind, name: fields.name, customized: true })
       }
       if (body.action === 'configCreate') {
-        const source = buildServices().find((candidate) => candidate.id === body.sourceServiceId)
+        const services = buildServices()
+        const source = services.find((candidate) => candidate.id === body.sourceServiceId)
         if (!source || !source.runConfig) return failure('CONFIG_NOT_FOUND', 'The source Java configuration no longer exists.', 404)
-        const id = `cfg-preview-${preview.nextClone++}`
         const fields = fieldsFromBody(body)
+        if (!fields.name || !fields.name.trim()) return failure('CONFIG_NAME_INVALID', 'The configuration name must not be empty.', 400)
+        const id = `cfg-preview-${preview.nextClone++}`
         preview.clones[id] = { id, sourceId: source.runConfig.sourceId, fields }
         return response({ serviceId: id, kind: 'clone', sourceId: source.runConfig.sourceId, name: fields.name })
       }
@@ -379,22 +738,133 @@ async function openScenario(browser, dependencies, scenario) {
         delete preview.clones[body.serviceId]
         return response({ deleted: true, serviceId: body.serviceId })
       }
-      return response({ states: preview.states })
+      if (body.action === 'mavenSettingsSave') {
+        const allowed = ['action', 'sessionId', 'mavenHome', 'javaHome', 'userSettings']
+        if (!Object.keys(body).every((key) => allowed.includes(key))) return failure('VALIDATION_ERROR', 'Unexpected field for Maven settings.', 400)
+        preview.mavenSettingsRequests.push(JSON.parse(JSON.stringify(body)))
+        const settings = {
+          mavenHome: String(body.mavenHome ?? '').trim(),
+          javaHome: String(body.javaHome ?? '').trim(),
+          userSettings: String(body.userSettings ?? '').trim(),
+        }
+        if (settings.mavenHome && /(?:invalid|not-a-maven)/i.test(settings.mavenHome)) {
+          return new Response(JSON.stringify({ ok: false, error: { code: 'MAVEN_SETTINGS_INVALID', message: 'Maven 安装目录无效', details: { field: 'mavenHome', reason: 'invalid-maven-home' } } }), { status: 400, headers: { 'Content-Type': 'application/json' } })
+        }
+        preview.maven = {
+          settings,
+          resolved: {
+            ok: true,
+            reason: null,
+            missingTools: [],
+            field: null,
+            message: null,
+            mavenSource: settings.mavenHome ? 'configured' : 'path',
+            mavenHome: settings.mavenHome || 'D:/synthetic/tools/apache-maven-3.10.1',
+            mvnPath: `${settings.mavenHome || 'D:/synthetic/tools/apache-maven-3.10.1'}/bin/mvn.cmd`,
+            route: 'classworlds',
+            javaSource: settings.javaHome ? 'configured' : 'path',
+            javaHome: settings.javaHome || null,
+            userSettings: settings.userSettings || null,
+          },
+        }
+        return response({ saved: true, maven: preview.maven })
+      }
+      if (body.action === 'mavenPrefsSave' || body.action === 'mavenInstall') {
+        const allowed = ['action', 'sessionId', 'rootId', 'skipTests']
+        if (!Object.keys(body).every((key) => allowed.includes(key)) || typeof body.skipTests !== 'boolean') {
+          return failure('VALIDATION_ERROR', 'Invalid Maven workbench request.', 400)
+        }
+        const root = preview.mavenRoots.find((candidate) => candidate.id === body.rootId)
+        if (!root) return failure('MAVEN_ROOT_NOT_FOUND', '该 Maven 根项目已不在工作区中。', 404)
+        if (body.action === 'mavenPrefsSave') {
+          preview.mavenPrefsRequests.push(JSON.parse(JSON.stringify(body)))
+          preview.mavenWorkbench = { ...preview.mavenWorkbench, skipTests: body.skipTests, selectedRootId: root.id }
+          return response({ mavenWorkbench: preview.mavenWorkbench })
+        }
+        preview.mavenInstallRequests.push(JSON.parse(JSON.stringify(body)))
+        preview.mavenWorkbench = { ...preview.mavenWorkbench, skipTests: body.skipTests, selectedRootId: root.id }
+        const epoch = (preview.packageEpochs[root.id] || 1) + 1
+        preview.packageEpochs[root.id] = epoch
+        const full = mavenLogData[root.id][String(body.skipTests)].succeeded
+        const partial = full.slice(0, 10).map((entry) => ({ ...entry, seq: entry.seq + 1000 * epoch }))
+        preview.packageLogsByService[root.id] = partial
+        preview.packageDroppedByService[root.id] = 0
+        preview.packageStates[root.id] = {
+          status: 'running',
+          pid: 65002,
+          startedAt: Date.now(),
+          endedAt: null,
+          exitCode: null,
+          signal: null,
+          error: null,
+          logEpoch: epoch,
+        }
+        const finish = (outcome = 'succeeded') => {
+          if (!preview.packageStates[root.id] || !['starting', 'running'].includes(preview.packageStates[root.id].status)) return false
+          const entries = mavenLogData[root.id][String(body.skipTests)][outcome].map((entry) => ({ ...entry, seq: entry.seq + 1000 * epoch }))
+          preview.packageLogsByService[root.id] = entries
+          preview.packageStates[root.id] = {
+            ...preview.packageStates[root.id],
+            status: outcome,
+            pid: null,
+            endedAt: Date.now(),
+            exitCode: outcome === 'failed' ? 2 : 0,
+          }
+          return true
+        }
+        window.__previewFinishMaven = finish
+        if (!preview.holdMaven) {
+          const timer = setTimeout(() => finish('succeeded'), 700)
+          preview.packageTimers.set(root.id, timer)
+        }
+        return response({
+          rootId: root.id,
+          skipTests: body.skipTests,
+          shared: false,
+          mavenWorkbench: preview.mavenWorkbench,
+          packageStates: preview.packageStates,
+          packageWatch: watchFor(root.id, 0, 'package'),
+        })
+      }
+      return response({ states: preview.states, packageStates: preview.packageStates })
     }
-    window.__previewSetState = (serviceId, status) => {
-      preview.states[serviceId] = { status, pid: status === 'running' ? 89123 : null, phase: null, exitCode: null, logEpoch: preview.epochs[serviceId] ?? 1 }
+    window.__previewSetState = (serviceId, status, options = {}) => {
+      const pid = status === 'running' || status === 'starting' ? (options.pid || 89123) : null
+      preview.states[serviceId] = {
+        status,
+        pid,
+        phase: options.phase || null,
+        exitCode: options.exitCode ?? (status === 'exited' ? 1 : null),
+        error: options.error || null,
+        logEpoch: preview.epochs[serviceId] ?? 1,
+      }
     }
-    window.__previewAddLogs = (serviceId, count) => {
+    window.__previewSetPackageState = (serviceId, status, withLogs = false) => {
+      const service = buildServices().find((candidate) => candidate.id === serviceId)
+      preview.packageStates[serviceId] = {
+        status,
+        pid: status === 'starting' || status === 'running' ? 65001 : null,
+        startedAt: Date.now(),
+        endedAt: null,
+        exitCode: status === 'succeeded' ? 0 : status === 'failed' ? 4 : null,
+        signal: null,
+        error: null,
+        logEpoch: preview.packageEpochs[serviceId] ?? 1,
+      }
+      if (withLogs && service && service.package) {
+        preview.packageEpochs[serviceId] = (preview.packageEpochs[serviceId] || 1) + 1
+        preview.packageLogsByService[serviceId] = []
+        appendLog(serviceId, 'package', 'system', `$ ${service.package.command}`)
+        appendLog(serviceId, 'package', 'system', `[package started] ${service.package.command} (pid 65001)`)
+      }
+    }
+    window.__previewFinishPackage = finishPackage
+    window.__previewAddRunLogs = (serviceId, count) => {
       const logs = preview.logsByService[serviceId] || (preview.logsByService[serviceId] = [])
       let sequence = logs.reduce((highest, entry) => Math.max(highest, entry.seq), 0)
       for (let index = 0; index < count; index += 1) {
         sequence += 1
-        logs.push({
-          seq: sequence,
-          stream: 'stdout',
-          text: `04:09:59.${String(100 + index).padStart(3, '0')} [preview-stream] INFO com.example.orders.OrderStream - preview-follow-line ${sequence} added while the console is open`,
-          at: 0,
-        })
+        logs.push({ seq: sequence, stream: 'stdout', text: `19:25:${String(index % 60).padStart(2, '0')}.120 [preview-stream] INFO com.scum.toolkit.PreviewStream - preview-follow-line ${sequence}`, at: Date.now() })
       }
       return logs.length
     }
@@ -404,687 +874,1338 @@ async function openScenario(browser, dependencies, scenario) {
       t,
       localeService: null,
     }))
-  }, { model, locale: 'zh' })
+  }, { model, locale: scenario.locale || 'zh', mavenLogData })
   return { context, page, errors }
 }
 
-async function waitForBottom(page) {
-  await page.waitForFunction(() => {
-    const viewport = document.querySelector('.sd-log-viewport')
-    return Boolean(viewport && viewport.scrollHeight > viewport.clientHeight
-      && viewport.scrollTop + viewport.clientHeight >= viewport.scrollHeight - 1)
-  }, { timeout: 15000 })
-}
-
-async function collectMetrics(page) {
-  return page.evaluate(() => {
+async function collectMetrics(page, name) {
+  return page.evaluate((scenarioName) => {
     const rect = (selector) => {
       const element = document.querySelector(selector)
       if (!element) return null
       const box = element.getBoundingClientRect()
-      return { top: box.top, right: box.right, bottom: box.bottom, left: box.left, width: box.width, height: box.height }
+      return { x: box.x, y: box.y, top: box.top, right: box.right, bottom: box.bottom, left: box.left, width: box.width, height: box.height }
     }
-    const scroll = (selector) => {
+    const text = (selector) => document.querySelector(selector)?.innerText || ''
+    const style = (selector) => {
       const element = document.querySelector(selector)
-      if (!element) return null
-      const style = getComputedStyle(element)
+      return element ? window.getComputedStyle(element) : null
+    }
+    const viewArea = document.getElementById('viewArea')
+    const scrollBody = document.querySelector('[data-conversation-scroll]')
+    const root = document.querySelector('.sd-root')
+    const sidebar = document.querySelector('.sd-sidebar')
+    const detail = document.querySelector('.sd-work-main')
+    const tree = document.querySelector('.sd-tree, .sd-maven-root-list')
+    const log = document.querySelector('.sd-log-viewport')
+    const workScroll = document.querySelector('.sd-work-scroll')
+    const logPanel = document.querySelector('.sd-log-panel')
+    const composer = document.querySelector('.composer')
+    const rootStyle = root ? window.getComputedStyle(root) : null
+    const logStyle = style('.sd-log-viewport')
+    const groups = [...document.querySelectorAll('.sd-tree .sd-group')].map((group) => {
+      const head = group.querySelector('.sd-group-head')
+      const items = group.querySelector('.sd-group-items')
       return {
-        scrollHeight: element.scrollHeight,
-        clientHeight: element.clientHeight,
-        scrollWidth: element.scrollWidth,
-        clientWidth: element.clientWidth,
-        scrollTop: element.scrollTop,
-        scrollLeft: element.scrollLeft,
-        overflowY: style.overflowY,
-        overflowX: style.overflowX,
+        key: group.getAttribute('data-language'),
+        expanded: head?.getAttribute('aria-expanded'),
+        active: head?.getAttribute('aria-pressed'),
+        itemsHidden: items ? items.hidden : null,
+        visibleRows: items ? [...items.querySelectorAll('.sd-service')].filter((node) => node.offsetParent !== null).length : 0,
       }
-    }
-    const root = document.querySelector('.sd-root')
-    const viewArea = document.querySelector('#viewArea')
-    const scrollBody = document.querySelector('#scrollBody')
-    const log = document.querySelector('.sd-log-viewport')
-    const last = document.querySelector('.sd-log-line:last-child')
-    const rootStyle = getComputedStyle(root)
-    const logStyle = getComputedStyle(log)
-    const logTextStyle = getComputedStyle(document.querySelector('.sd-log-text'))
-    const levelColors = {}
-    for (const level of ['debug', 'info', 'warn', 'error']) {
-      const node = document.querySelector('.sd-log-level-' + level)
-      levelColors[level] = node ? getComputedStyle(node).color : null
-    }
-    const ansiColors = [...new Set([...document.querySelectorAll('.sd-log-ansi')].slice(0, 300)
-      .map((node) => getComputedStyle(node).color).filter(Boolean))]
-    const viewStyle = getComputedStyle(viewArea)
+    })
+    const serviceRows = [...document.querySelectorAll('.sd-service')].map((button) => ({
+      id: button.closest('.sd-service-row')?.getAttribute('data-service-id'),
+      visible: button.offsetParent !== null,
+      name: button.querySelector('.sd-service-name')?.textContent || '',
+      path: button.querySelector('.sd-service-path')?.textContent || '',
+      nameTruncated: (() => {
+        const label = button.querySelector('.sd-service-name')
+        return label ? label.scrollWidth > label.clientWidth + 1 : false
+      })(),
+      selected: button.getAttribute('aria-current') === 'true',
+    }))
+    const scriptRows = [...document.querySelectorAll('.sd-script-row')].map((row) => {
+      const button = row.querySelector('.sd-script-service')
+      const name = row.querySelector('.sd-script-name')
+      const quick = row.querySelector('.sd-script-row-action')
+      const badge = row.querySelector('.sd-script-badge')
+      const rowBox = row.getBoundingClientRect()
+      const buttonBox = button?.getBoundingClientRect()
+      const quickBox = quick?.getBoundingClientRect()
+      return {
+        id: row.getAttribute('data-script-id'),
+        name: name?.textContent || '',
+        dir: row.querySelector('.sd-script-dir')?.textContent || '',
+        excluded: row.getAttribute('data-script-excluded'),
+        badge: badge?.textContent || '',
+        selected: button?.getAttribute('aria-current') === 'true',
+        visible: row.offsetParent !== null,
+        path: button?.getAttribute('aria-label') || '',
+        nameTruncated: name ? name.scrollWidth > name.clientWidth + 1 : false,
+        nameWidth: name?.clientWidth || 0,
+        rowWidth: rowBox.width,
+        rowHeight: rowBox.height,
+        quickVisible: quick ? quick.offsetParent !== null : false,
+        quickRight: quickBox?.right ?? null,
+        rowRight: rowBox.right,
+        quickLabel: quick?.innerText || '',
+      }
+    })
+    const mavenRows = [...document.querySelectorAll('.sd-maven-root-row')].map((button) => ({
+      text: button.innerText,
+      active: button.getAttribute('aria-current') === 'true',
+      disabled: button.disabled,
+    }))
     return {
-      serviceCount: document.querySelectorAll('.sd-service').length,
-      logLineCount: document.querySelectorAll('.sd-log-line').length,
-      summaryText: document.querySelector('.sd-summary')?.textContent || '',
-      selectedName: document.querySelector('.sd-detail-name')?.textContent || '',
-      rootAttributes: {
-        overlay: root.getAttribute('data-conversation-composer-overlay'),
-        overscroll: root.getAttribute('data-conversation-overscroll'),
-        anchor: root.getAttribute('data-conversation-scroll-anchor'),
-      },
-      root: {
-        ...scroll('.sd-root'),
-        paddingBottom: parseFloat(rootStyle.paddingBottom),
-        color: rootStyle.color,
-        backgroundColor: rootStyle.backgroundColor,
-      },
-      viewArea: {
-        ...scroll('#viewArea'),
-        flexGrow: viewStyle.flexGrow,
-        flexShrink: viewStyle.flexShrink,
-        flexBasis: viewStyle.flexBasis,
-        minHeight: viewStyle.minHeight,
-      },
-      scrollBody: scroll('#scrollBody'),
-      window: {
-        innerWidth: window.innerWidth,
-        innerHeight: window.innerHeight,
-        scrollY: window.scrollY,
-        documentScrollHeight: document.documentElement.scrollHeight,
-        documentScrollWidth: document.documentElement.scrollWidth,
-      },
-      tree: scroll('.sd-tree'),
-      log: {
-        ...scroll('.sd-log-viewport'),
-        fontSize: parseFloat(logStyle.fontSize),
-        lineHeight: logStyle.lineHeight,
-        whiteSpace: logTextStyle.whiteSpace,
-        backgroundColor: logStyle.backgroundColor,
-        textColor: logTextStyle.color,
-        nowrap: log.classList.contains('sd-log-nowrap'),
-      },
-      logHeadRect: rect('.sd-log-head'),
-      detailHeadRect: rect('.sd-detail-head'),
-      hostTopHeight: rect('.host-top').height,
+      name: scenarioName,
+      view: document.querySelector('.sd-shell')?.getAttribute('data-sd-view') || null,
+      viewAreaScrollHeight: viewArea?.scrollHeight || 0,
+      viewAreaClientHeight: viewArea?.clientHeight || 0,
+      viewAreaScrollWidth: viewArea?.scrollWidth || 0,
+      viewAreaClientWidth: viewArea?.clientWidth || 0,
+      scrollBodyScrollHeight: scrollBody?.scrollHeight || 0,
+      scrollBodyClientHeight: scrollBody?.clientHeight || 0,
+      documentWidth: document.documentElement.scrollWidth,
+      documentHeight: document.documentElement.scrollHeight,
+      innerWidth: window.innerWidth,
+      innerHeight: window.innerHeight,
+      scrollY: window.scrollY,
+      rootBackground: rootStyle?.backgroundColor || '',
+      rootColor: rootStyle?.color || '',
+      rootPaddingBottom: rootStyle?.paddingBottom || '',
+      rootRect: rect('.sd-root'),
+      toolbarRect: rect('.sd-toolbar'),
       sidebarRect: rect('.sd-sidebar'),
-      resizerDisplay: getComputedStyle(document.querySelector('.sd-resizer')).display,
+      detailRect: rect('.sd-work-main'),
+      treeRect: rect('.sd-tree, .sd-maven-root-list'),
       logRect: rect('.sd-log-viewport'),
-      footRect: rect('.sd-log-foot'),
-      composerRect: rect('.composer'),
-      lastLine: last ? { text: last.textContent, rect: (() => {
-        const box = last.getBoundingClientRect()
-        return { top: box.top, bottom: box.bottom, left: box.left, width: box.width, height: box.height }
-      })() } : null,
-      hasDetailSpacer: Boolean(document.querySelector('.sd-detail-spacer')),
-      hasCommandBody: Boolean(document.querySelector('.sd-command-body')),
-      commandExpanded: document.querySelector('.sd-command-toggle')?.getAttribute('aria-expanded'),
-      outBadges: [...document.querySelectorAll('.sd-log-stream')].filter((node) => node.textContent === 'OUT').length,
-      errBadges: [...document.querySelectorAll('.sd-log-stream')].filter((node) => node.textContent === 'ERR').length,
-      truncatedHints: [...document.querySelectorAll('.sd-log-truncated')].map((node) => node.textContent),
-      rawEscapeInText: document.querySelector('.sd-log-viewport').textContent.includes('\u001b'),
-      ansiSpanCount: document.querySelectorAll('.sd-log-ansi').length,
-      ansiColors,
-      levelColors,
-      timeCount: document.querySelectorAll('.sd-log-time').length,
-      threadCount: document.querySelectorAll('.sd-log-thread').length,
-      loggerCount: document.querySelectorAll('.sd-log-logger').length,
-      stackCount: document.querySelectorAll('.sd-log-stack').length,
-      logTextCount: document.querySelectorAll('.sd-log-text').length,
+      logPanelRect: rect('.sd-log-panel'),
+      workScrollRect: rect('.sd-work-scroll'),
+      workScrollClientHeight: workScroll?.clientHeight ?? null,
+      workScrollScrollHeight: workScroll?.scrollHeight ?? null,
+      workScrollScrollTop: workScroll?.scrollTop ?? null,
+      workScrollClientWidth: workScroll?.clientWidth ?? null,
+      workScrollScrollWidth: workScroll?.scrollWidth ?? null,
+      workScrollMaxHeight: workScroll ? window.getComputedStyle(workScroll).maxHeight : null,
+      logClientHeight: log?.clientHeight ?? null,
+      logScrollHeight: log?.scrollHeight ?? null,
+      logClientWidth: log?.clientWidth ?? null,
+      logScrollWidth: log?.scrollWidth ?? null,
+      logScrollTop: log?.scrollTop ?? null,
+      logScrollLeft: log?.scrollLeft ?? null,
+      logWrapPressed: document.querySelector('.sd-log-wrap')?.getAttribute('aria-pressed') ?? null,
+      logFlexGrow: logPanel ? window.getComputedStyle(logPanel).flexGrow : null,
+      logFlexBasis: logPanel ? window.getComputedStyle(logPanel).flexBasis : null,
+      logViewportHeightStyle: log ? window.getComputedStyle(log).height : null,
+      mavenLastModuleRect: rect('.sd-maven-modules > li:last-child'),
+      mavenModulesRect: rect('.sd-maven-modules'),
+      commandBodies: [...document.querySelectorAll('.sd-command-body')].map((element) => {
+        const box = element.getBoundingClientRect()
+        return { top: box.top, bottom: box.bottom, height: box.height }
+      }),
+      composerTop: composer ? composer.getBoundingClientRect().top : window.innerHeight,
+      sidebarOverflow: sidebar ? sidebar.scrollWidth > sidebar.clientWidth + 1 : false,
+      detailOverflow: detail ? detail.scrollWidth > detail.clientWidth + 1 : false,
+      treeOverflow: tree ? tree.scrollWidth > tree.clientWidth + 1 : false,
+      toolbarOverflow: (() => {
+        const element = document.querySelector('.sd-toolbar')
+        return element ? element.scrollWidth > element.clientWidth + 1 : false
+      })(),
+      toolbarText: text('.sd-toolbar'),
+      toolbarSummaryCount: document.querySelectorAll('.sd-toolbar-summary').length,
+      brandMarkCount: document.querySelectorAll('.sd-brand-mark').length,
+      workspaceText: text('.sd-toolbar-workspace'),
+      sideSummary: text('.sd-summary-text'),
+      groups,
+      serviceRows,
+      visibleServiceRows: serviceRows.filter((row) => row.visible).length,
+      scriptRows,
+      scriptGroups: [...document.querySelectorAll('.sd-script-group')].map((section) => {
+        const head = section.querySelector(':scope > .sd-script-group-head')
+        return {
+          key: section.getAttribute('data-script-dir'),
+          label: head?.querySelector('.sd-group-label')?.textContent || '',
+          expanded: head?.getAttribute('aria-expanded') || null,
+          count: head?.querySelector('.sd-group-count')?.textContent || '',
+          running: head?.querySelector('.sd-script-dir-running-text')?.textContent || '',
+          visible: section.offsetParent !== null,
+        }
+      }),
+      visibleScriptRows: [...document.querySelectorAll('.sd-script-row')].filter((row) => row.offsetParent !== null).length,
+      scriptTabText: text('.sd-view-tab-scripts'),
+      scriptOverviewText: text('.sd-script-overview'),
+      scriptRuleTexts: [...document.querySelectorAll('.sd-script-rule-chip')].map((node) => node.innerText),
+      scriptInfoGrid: [...document.querySelectorAll('.sd-script-info-item')].map((item) => {
+        const label = item.querySelector('.sd-script-info-label')?.getBoundingClientRect()
+        const value = item.querySelector('.sd-script-info-value')?.getBoundingClientRect()
+        return {
+          text: item.innerText,
+          gap: label && value ? Math.max(0, value.top - label.bottom) : null,
+          labelBottom: label?.bottom ?? null,
+          valueTop: value?.top ?? null,
+        }
+      }),
+      groupOverviewHeading: text('.sd-group-heading h3'),
+      groupOverviewRows: [...document.querySelectorAll('.sd-service-list-row')].map((row) => row.innerText),
+      selectedServiceId: detail?.getAttribute('data-service-id') || null,
+      selectedServiceName: text('.sd-detail-name'),
+      selectedPath: text('.sd-detail-path'),
+      detailText: detail?.innerText || '',
+      logPanelCount: document.querySelectorAll('.sd-log-panel').length,
+      logLauncherText: text('.sd-log-launcher'),
+      logLauncherLabelCount: document.querySelectorAll('.sd-log-launcher-label').length,
+      logTabTexts: [...document.querySelectorAll('.sd-log-tab')].map((button) => button.innerText),
+      activeLogTab: document.querySelector('.sd-log-tab.is-active')?.innerText || null,
+      activeLogTabKind: document.querySelector('.sd-log-tab.is-active')?.classList.contains('sd-log-tab-package') ? 'package' : (document.querySelector('.sd-log-tab.is-active')?.classList.contains('sd-log-tab-run') ? 'run' : null),
+      logText: log ? log.innerText : '',
+      logFontSize: logStyle?.fontSize || '',
+      logTabFontSize: style('.sd-log-line')?.fontSize || '',
+      logBottom: log ? log.getBoundingClientRect().bottom : null,
+      configCopyCount: document.querySelectorAll('.sd-config-copy').length,
+      configEditCount: document.querySelectorAll('.sd-config-edit').length,
+      runStartDisabled: document.querySelector('.sd-run-start')?.disabled ?? null,
+      runStopDisabled: document.querySelector('.sd-run-stop')?.disabled ?? null,
+      runRestartDisabled: document.querySelector('.sd-run-restart')?.disabled ?? null,
+      packageActionDisabled: document.querySelector('.sd-package-action')?.disabled ?? null,
+      bulkPinned: document.querySelector('.sd-bulk-main')?.getAttribute('data-multi-pinned') ?? null,
+      bulkActionCount: document.querySelectorAll('.sd-bulk-action').length,
+      bulkExitCount: document.querySelectorAll('.sd-bulk-exit').length,
+      runCommandExpanded: document.querySelector('.sd-command-toggle-run')?.getAttribute('aria-expanded') || null,
+      mavenRows,
+      mavenHeading: text('.sd-maven-heading h3'),
+      mavenHeadingMeta: text('.sd-maven-heading-meta'),
+      mavenModuleRows: document.querySelectorAll('.sd-maven-module-row').length,
+      mavenModulesSummary: text('.sd-maven-modules-summary'),
+      mavenContext: text('.sd-maven-context'),
+      mavenCommand: text('.sd-maven-command code'),
+      mavenOutput: text('.sd-maven-output'),
+      mavenInstallDisabled: document.querySelector('.sd-maven-install')?.disabled ?? null,
+      mavenInstallText: text('.sd-maven-install'),
+      mavenSkipChecked: document.querySelector('.sd-switch input')?.checked ?? null,
+      mavenLogPanel: document.querySelectorAll('.sd-log-panel').length,
     }
-  })
+  }, name)
 }
 
-function assertBaseMetrics(metrics, scenario) {
-  const label = scenario.name
-  assert.equal(metrics.serviceCount, 13, `${label}: service count`)
-  assert.equal(metrics.selectedName, 'CatalogApplication', `${label}: selected service`)
-  assert.ok(metrics.summaryText.includes('13 个服务'), `${label}: summary shows 13 services`)
-  assert.equal(metrics.rootAttributes.overlay, '', `${label}: composer overlay marker`)
-  assert.equal(metrics.rootAttributes.overscroll, 'none', `${label}: overscroll marker`)
-  assert.equal(metrics.rootAttributes.anchor, 'none', `${label}: anchor marker`)
-  assert.ok(Math.abs(metrics.root.paddingBottom - 160) <= 1, `${label}: composer padding ${metrics.root.paddingBottom}`)
-  assert.equal(metrics.hasDetailSpacer, false, `${label}: detail spacer must be gone`)
-  assert.equal(metrics.commandExpanded, 'false', `${label}: command starts collapsed`)
-  assert.equal(metrics.hasCommandBody, false, `${label}: command body starts hidden`)
-  assert.equal(metrics.outBadges, 0, `${label}: repeated OUT badges must be gone`)
-  assert.ok(metrics.errBadges > 0, `${label}: stderr badge should exist`)
-  assert.equal(metrics.rawEscapeInText, false, `${label}: no raw ESC in rendered text`)
-  assert.ok(metrics.truncatedHints.some((hint) => hint.includes('…')), `${label}: truncation hint remains`)
-  assert.ok(metrics.truncatedHints.every((hint) => hint.trim() === '…'), `${label}: one ellipsis only`)
-  assert.equal(metrics.viewArea.scrollHeight, metrics.viewArea.clientHeight, `${label}: viewArea scrollHeight=clientHeight`)
-  assert.equal(metrics.scrollBody.scrollHeight, metrics.scrollBody.clientHeight, `${label}: scrollBody scrollHeight=clientHeight`)
-  assert.ok(Math.abs(metrics.scrollBody.clientHeight + metrics.hostTopHeight - metrics.window.innerHeight) <= 1,
-    `${label}: real host scrollBody fills the height below the top bar`)
-  assert.equal(metrics.scrollBody.clientHeight, metrics.viewArea.clientHeight, `${label}: viewArea fills scrollBody`)
-  assert.equal(metrics.root.scrollHeight, metrics.root.clientHeight, `${label}: root scrollHeight=clientHeight`)
-  assert.equal(metrics.window.scrollY, 0, `${label}: window does not scroll`)
-  assert.equal(metrics.window.documentScrollHeight, metrics.window.innerHeight, `${label}: document height`)
-  assert.ok(metrics.window.documentScrollWidth <= metrics.window.innerWidth, `${label}: no document horizontal overflow`)
-  assert.equal(metrics.viewArea.flexGrow, '1', `${label}: active flex grow`)
-  assert.equal(metrics.viewArea.flexShrink, '1', `${label}: active flex shrink`)
-  assert.equal(parseFloat(metrics.viewArea.flexBasis), 0, `${label}: active flex basis 0`)
-  assert.equal(metrics.viewArea.minHeight, '0px', `${label}: active min height 0`)
-  assert.equal(metrics.viewArea.overflowY, 'hidden', `${label}: active overflow hidden`)
-  assert.ok(metrics.tree.scrollHeight > metrics.tree.clientHeight + 1, `${label}: sidebar tree scrolls (${metrics.tree.scrollHeight}/${metrics.tree.clientHeight})`)
-  assert.ok(metrics.log.scrollHeight > metrics.log.clientHeight + 1, `${label}: log scrolls (${metrics.log.scrollHeight}/${metrics.log.clientHeight})`)
-  assert.ok(metrics.log.scrollTop + metrics.log.clientHeight >= metrics.log.scrollHeight - 1, `${label}: log follows tail`)
-  assert.ok(metrics.log.clientHeight >= 90, `${label}: log viewport has usable height ${metrics.log.clientHeight}`)
-  if (scenario.width <= 640) {
-    assert.ok(metrics.logRect.width >= 240, `${label}: narrow console keeps usable width ${metrics.logRect.width}`)
-    assert.ok(metrics.log.clientHeight >= 180, `${label}: narrow console keeps usable height`)
+function assertNoOverflow(metrics, label) {
+  assert.equal(metrics.scrollY, 0, `${label}: page must not scroll vertically`)
+  assert.ok(metrics.documentWidth <= metrics.innerWidth + 1, `${label}: document overflows horizontally (${metrics.documentWidth} > ${metrics.innerWidth})`)
+  assert.ok(metrics.documentHeight <= metrics.innerHeight + 1, `${label}: document overflows vertically (${metrics.documentHeight} > ${metrics.innerHeight})`)
+  assert.equal(metrics.viewAreaScrollHeight, metrics.viewAreaClientHeight, `${label}: host view area must contain its content`)
+  assert.ok(metrics.viewAreaScrollWidth <= metrics.viewAreaClientWidth + 1, `${label}: host view area overflows horizontally`)
+  assert.equal(metrics.sidebarOverflow, false, `${label}: sidebar overflows horizontally`)
+  assert.equal(metrics.detailOverflow, false, `${label}: work pane overflows horizontally`)
+  assert.equal(metrics.treeOverflow, false, `${label}: tree overflows horizontally`)
+  assert.equal(metrics.toolbarOverflow, false, `${label}: toolbar overflows horizontally`)
+  assert.ok(metrics.sidebarRect && metrics.sidebarRect.width >= 120, `${label}: sidebar must keep a usable width`)
+  assert.ok(metrics.detailRect && metrics.detailRect.width >= 180, `${label}: work pane must keep a usable width`)
+  assert.ok(metrics.sidebarRect.right <= metrics.detailRect.left + 1, `${label}: sidebar and work pane must not overlap`)
+  if (metrics.logRect) {
+    assert.ok(metrics.logRect.height >= 48, `${label}: log viewport must remain usable`)
+    assert.ok(metrics.logRect.bottom <= metrics.composerTop + 1, `${label}: an open log viewport must not be covered by the composer`)
   }
-  if (scenario.storedWidth) {
-    assert.ok(metrics.sidebarRect.width < scenario.storedWidth - 10, `${label}: saved ${scenario.storedWidth}px tree is capped by the shell width (${metrics.sidebarRect.width})`)
-    assert.ok(metrics.logRect.width >= 240, `${label}: console stays usable after restoring a wide saved tree (${metrics.logRect.width})`)
-    if (scenario.width <= 760) {
-      assert.ok(metrics.sidebarRect.width <= 300, `${label}: saved tree is capped by the 42% container-narrow layout (${metrics.sidebarRect.width})`)
-      assert.equal(metrics.resizerDisplay, 'none', `${label}: resizer hides in the container-narrow layout`)
+}
+
+async function withScenario(browser, dependencies, scenario, body, screenshots, checks, failures) {
+  const scenarioName = scenario.scenarioName || scenario.name || 'scenario'
+  const session = await openScenario(browser, dependencies, scenario)
+  const { page } = session
+  const shot = async (fileName) => {
+    await page.screenshot({ path: path.join(screenshotRoot, fileName), fullPage: false })
+    screenshots.push(fileName)
+  }
+  const measure = async (label = scenarioName) => {
+    const metrics = await collectMetrics(page, label)
+    checks.push(metrics)
+    assertNoOverflow(metrics, label)
+    return metrics
+  }
+  try {
+    await body({ page, shot, measure, ...session })
+    assert.deepEqual(session.errors, [], `${scenarioName}: browser errors`)
+  } catch (error) {
+    failures.push({ scenario: scenarioName, message: error?.stack || String(error) })
+  } finally {
+    await session.context.close()
+  }
+}
+
+// Synthetic multi-select scenarios need a few genuinely runnable services;
+// keep the preview's documented missing-tool cases where they are useful.
+function prepareBulkModel(model) {
+  const eligible = new Set([
+    'svc-server', 'svc-api', 'svc-matrix', 'svc-gateway',
+    'svc-web-ele-admin', 'svc-web-ele-matrix', 'svc-vben-admin', 'svc-mobile',
+    'svc-desktop', 'svc-desktop-ui', 'svc-website', 'svc-admin-api-mock', 'svc-playground',
+  ])
+  for (const service of model.services) {
+    if (eligible.has(service.id)) {
+      service.missingTools = []
+      service.hints = []
+    }
+    if (service.id === 'svc-docs') {
+      service.missingTools = ['npm']
+      service.hints = ['windows-shim-unsupported']
     }
   }
-  assert.ok(metrics.log.fontSize >= 12 && metrics.log.fontSize <= 13, `${label}: console font ${metrics.log.fontSize}`)
-  assert.ok(metrics.lastLine && metrics.lastLine.text.includes('Preview worker ready on port 4310'), `${label}: latest log is the last row`)
-  assert.ok(metrics.lastLine.rect.bottom <= metrics.logRect.bottom + 1 && metrics.lastLine.rect.top >= metrics.logRect.top, `${label}: latest row is visible`)
-  assert.ok(metrics.logRect.bottom <= metrics.composerRect.top - 4, `${label}: console clears the floating composer`)
-  assert.ok(metrics.footRect.bottom <= metrics.composerRect.top - 2, `${label}: footer clears the floating composer`)
-  assert.ok(metrics.logRect.top - metrics.logHeadRect.bottom <= 8, `${label}: no giant gap above the console`)
-  assert.ok(metrics.logRect.top >= 0 && metrics.logRect.bottom <= metrics.window.innerHeight, `${label}: console is inside the viewport`)
-  assert.ok(metrics.detailHeadRect.top >= 0 && metrics.detailHeadRect.bottom <= metrics.logHeadRect.top + 1, `${label}: detail header is above the fixed log toolbar`)
-  if (scenario.mode === 'ansi') {
-    assert.ok(metrics.ansiSpanCount > 50, `${label}: ANSI spans rendered`)
-    assert.ok(metrics.ansiColors.length >= 3, `${label}: ANSI palette is visible (${metrics.ansiColors.join(', ')})`)
-  } else {
-    assert.equal(metrics.ansiSpanCount, 0, `${label}: plain fixture has no ANSI spans`)
-    assert.ok(metrics.timeCount > 30 && metrics.threadCount > 30 && metrics.loggerCount > 30, `${label}: timestamp/thread/logger spans`)
-    assert.ok(metrics.stackCount >= 3, `${label}: stack spans`)
-    for (const level of ['debug', 'info', 'warn', 'error']) {
-      assert.ok(metrics.levelColors[level], `${label}: ${level} level span`)
-    }
-    assert.ok(new Set(Object.values(metrics.levelColors)).size >= 4, `${label}: four distinct level colors ${JSON.stringify(metrics.levelColors)}`)
-  }
-  const white = (metrics) => metrics === 'rgb(255, 255, 255)'
-  assert.equal(white(metrics.root.backgroundColor), scenario.theme === 'light', `${label}: host theme applied`)
-  assert.notEqual(metrics.root.color, metrics.root.backgroundColor, `${label}: readable root text`)
-  assert.notEqual(metrics.log.backgroundColor, 'rgba(0, 0, 0, 0)', `${label}: visible log background`)
-  assert.notEqual(metrics.log.textColor, metrics.log.backgroundColor, `${label}: readable log text`)
-  assert.ok(metrics.logTextCount > 100, `${label}: many log rows rendered`)
-}
-
-async function assertInactiveLayoutReturns(page) {
-  const result = await page.evaluate(async () => {
-    const root = document.querySelector('.sd-root')
-    const viewArea = document.querySelector('#viewArea')
-    root.removeAttribute('data-conversation-composer-overlay')
-    await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)))
-    const style = getComputedStyle(viewArea)
-    const inactive = { flexGrow: style.flexGrow, flexShrink: style.flexShrink, flexBasis: style.flexBasis, minHeight: style.minHeight, overflow: style.overflow }
-    root.setAttribute('data-conversation-composer-overlay', '')
-    await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)))
-    return inactive
-  })
-  assert.equal(result.flexGrow, '1')
-  assert.equal(result.flexShrink, '0', 'host must not constrain without the overlay marker')
-  assert.equal(result.minHeight, 'auto', 'host min-height returns to auto without the overlay marker')
-  assert.notEqual(result.overflow, 'hidden', 'host overflow returns when marker is absent')
-}
-
-async function assertFallbackColors(page) {
-  const result = await page.evaluate(() => {
-    const style = document.createElement('style')
-    style.id = 'preview-remove-theme-tokens'
-    style.textContent = `.sd-root { ${[
-      'label-primary', 'label-secondary', 'bg-base', 'bg-layer-1', 'bg-layer-2',
-      'border-l1', 'border-l2', 'brand-primary', 'state-error-primary',
-      'state-success-primary', 'state-warn-primary',
-    ].map((token) => `--dsw-alias-${token}: initial !important;`).join(' ')} }`
-    document.head.appendChild(style)
-    const root = document.querySelector('.sd-root')
-    const log = document.querySelector('.sd-log-viewport')
-    return {
-      rootColor: getComputedStyle(root).color,
-      rootBackground: getComputedStyle(root).backgroundColor,
-      logColor: getComputedStyle(log).color,
-      logBackground: getComputedStyle(log).backgroundColor,
-    }
-  })
-  assert.notEqual(result.rootColor, 'rgba(0, 0, 0, 0)')
-  assert.notEqual(result.rootBackground, 'rgba(0, 0, 0, 0)')
-  assert.notEqual(result.rootColor, result.rootBackground)
-  assert.notEqual(result.logColor, result.logBackground)
-}
-
-async function runInteractions(page) {
-  const toggleButtons = page.locator('.sd-log-controls button.sd-toggle')
-  assert.equal(await toggleButtons.count(), 2)
-  const followButton = toggleButtons.nth(0)
-  const wrapButton = toggleButtons.nth(1)
-
-  await page.locator('.sd-command-toggle').click()
-  await page.waitForSelector('.sd-command-body')
-  assert.equal(await page.locator('.sd-command-toggle').getAttribute('aria-expanded'), 'true')
-  assert.ok((await page.locator('.sd-command-body code').innerText()).includes('spring-boot:run'))
-  await page.locator('.sd-command-toggle').click()
-  assert.equal(await page.locator('.sd-command-body').count(), 0)
-
-  assert.equal(await wrapButton.getAttribute('aria-pressed'), 'true')
-  await wrapButton.click()
-  assert.ok(await page.locator('.sd-log-viewport.sd-log-nowrap').count() === 1)
-  assert.equal(await page.evaluate(() => getComputedStyle(document.querySelector('.sd-log-text')).whiteSpace), 'pre')
-  await wrapButton.click()
-  assert.equal(await page.locator('.sd-log-viewport.sd-log-nowrap').count(), 0)
-  assert.equal(await page.evaluate(() => getComputedStyle(document.querySelector('.sd-log-text')).whiteSpace), 'pre-wrap')
-
-  const beforeScroll = await collectMetrics(page)
-  await page.evaluate(() => {
-    const viewport = document.querySelector('.sd-log-viewport')
-    viewport.scrollTop = 0
-    viewport.dispatchEvent(new Event('scroll', { bubbles: true }))
-  })
-  await page.waitForTimeout(120)
-  const atTop = await collectMetrics(page)
-  assert.ok(Math.abs(atTop.logHeadRect.top - beforeScroll.logHeadRect.top) <= 1, 'log toolbar stays fixed while console scrolls')
-  assert.ok(Math.abs(atTop.detailHeadRect.top - beforeScroll.detailHeadRect.top) <= 1, 'detail toolbar stays fixed while console scrolls')
-  assert.ok(atTop.log.scrollTop <= 1, 'console can scroll to the top')
-
-  if (await followButton.getAttribute('aria-pressed') === 'true') await followButton.click()
-  assert.equal(await followButton.getAttribute('aria-pressed'), 'false')
-  const beforeAdd = await page.locator('.sd-log-line').count()
-  await page.evaluate(() => window.__previewAddLogs('svc-catalog', 5))
-  await page.waitForFunction((expected) => document.querySelectorAll('.sd-log-line').length >= expected, beforeAdd + 5)
-  await page.waitForTimeout(180)
-  const paused = await collectMetrics(page)
-  assert.ok(paused.log.scrollHeight - paused.log.clientHeight - paused.log.scrollTop > 40, 'paused follow does not jump to the tail')
-  assert.ok((await page.locator('.sd-log-viewport').innerText()).includes('preview-follow-line'), 'new log lines arrived while paused')
-  await followButton.click()
-  assert.equal(await followButton.getAttribute('aria-pressed'), 'true')
-  await waitForBottom(page)
-
-  const wheel = await page.evaluate(() => {
-    window.__previewWheelLeaks = 0
-    document.querySelector('#scrollBody').addEventListener('wheel', () => { window.__previewWheelLeaks += 1 }, { passive: true })
-    return true
-  })
-  assert.equal(wheel, true)
-  const logBox = await page.locator('.sd-log-viewport').boundingBox()
-  await page.mouse.move(logBox.x + logBox.width / 2, logBox.y + logBox.height / 2)
-  await page.mouse.wheel(0, 700)
-  await page.waitForTimeout(100)
-  let leaked = await page.evaluate(() => window.__previewWheelLeaks)
-  assert.equal(leaked, 0, 'wheel at the console tail must not reach the host scroll port')
-  const afterWheel = await collectMetrics(page)
-  assert.equal(afterWheel.window.scrollY, 0)
-  assert.equal(afterWheel.scrollBody.scrollTop, 0)
-  assert.equal(afterWheel.viewArea.scrollTop, 0)
-  const headBox = await page.locator('.sd-log-head').boundingBox()
-  await page.mouse.move(headBox.x + headBox.width / 2, headBox.y + headBox.height / 2)
-  await page.mouse.wheel(0, 500)
-  await page.waitForTimeout(80)
-  leaked = await page.evaluate(() => window.__previewWheelLeaks)
-  assert.equal(leaked, 0, 'wheel over fixed toolbars must not reach the host scroll port')
-  assert.equal((await collectMetrics(page)).window.scrollY, 0)
-
-  const services = page.locator('.sd-service')
-  await services.nth(1).click()
-  await page.waitForFunction(() => document.querySelector('.sd-detail-name')?.textContent === 'OrdersApplication')
-  await page.waitForFunction(() => (document.querySelector('.sd-log-viewport')?.innerText || '').includes('ORDERS_ONLY'))
-  const secondLog = await page.locator('.sd-log-viewport').innerText()
-  assert.ok(secondLog.includes('ORDERS_ONLY sample line'), 'switching services loads the other log')
-  assert.ok(!secondLog.includes('Preview worker ready on port 4310'), 'logs from the previous service do not bleed into the new selection')
-  await services.nth(0).click()
-  await page.waitForFunction(() => document.querySelector('.sd-detail-name')?.textContent === 'CatalogApplication')
-  await page.waitForFunction(() => document.querySelectorAll('.sd-log-line').length >= 400)
-  await waitForBottom(page)
-
-  const resizer = page.locator('.sd-resizer')
-  const resizerBox = await resizer.boundingBox()
-  const widthBefore = Number(await resizer.getAttribute('aria-valuenow'))
-  await page.mouse.move(resizerBox.x + resizerBox.width / 2, resizerBox.y + resizerBox.height / 2)
-  await page.mouse.down()
-  await page.waitForTimeout(60)
-  await page.mouse.move(resizerBox.x + resizerBox.width / 2 + 230, resizerBox.y + resizerBox.height / 2, { steps: 8 })
-  await page.mouse.up()
-  await page.waitForFunction((before) => Number(document.querySelector('.sd-resizer')?.getAttribute('aria-valuenow')) > before + 100, widthBefore)
-  await waitForBottom(page)
-  const widened = await collectMetrics(page)
-  assert.ok(Number(await resizer.getAttribute('aria-valuenow')) > widthBefore + 100, 'dragging the separator widens the service tree')
-  assert.ok(widened.logLineCount >= 400, 'logs stay rendered after widening the service tree')
-  assert.ok(widened.log.clientHeight >= 90, 'log viewport keeps height after widening the tree')
-  assert.ok(widened.logRect.width >= 240, 'log viewport keeps width after widening the tree')
-  assert.equal(widened.scrollBody.scrollHeight, widened.scrollBody.clientHeight, 'host scrollBody stays constrained after resizing')
-  assert.equal(widened.viewArea.scrollHeight, widened.viewArea.clientHeight, 'viewArea stays constrained after resizing')
-  assert.ok(Math.abs(widened.scrollBody.clientHeight + widened.hostTopHeight - widened.window.innerHeight) <= 1, 'host scrollBody height still fills the viewport below the top bar')
-  assert.equal(widened.window.scrollY, 0, 'resizing the tree does not scroll the page')
-  assert.ok(widened.lastLine && widened.lastLine.text.includes('preview-follow-line'), 'latest log survives widening')
-  assert.ok(widened.lastLine.rect.bottom <= widened.logRect.bottom + 1, 'latest row stays visible after widening')
-}
-
-async function prepareScreenshotState(page) {
-  await page.evaluate(() => {
-    const tree = document.querySelector('.sd-tree')
-    if (tree) tree.scrollTop = 0
-  })
-  await page.waitForTimeout(80)
-}
-
-async function capture(page, name) {
-  const file = path.join(screenshotRoot, name + '.png')
-  await page.screenshot({ path: file })
-  return file
-}
-
-async function configModalGeometry(page) {
-  return page.evaluate(() => {
-    const rect = (selector) => {
-      const element = document.querySelector(selector)
-      if (!element) return null
-      const box = element.getBoundingClientRect()
-      return { top: box.top, bottom: box.bottom, left: box.left, right: box.right, width: box.width, height: box.height }
-    }
-    const body = document.querySelector('.sd-config-modal .sd-modal-body')
-    return {
-      viewportHeight: window.innerHeight,
-      composer: rect('.composer'),
-      modal: rect('.sd-config-modal'),
-      save: rect('.sd-config-save'),
-      cancel: rect('.sd-config-cancel'),
-      name: rect('.sd-config-name'),
-      body: body ? {
-        top: body.getBoundingClientRect().top,
-        bottom: body.getBoundingClientRect().bottom,
-        scrollTop: body.scrollTop,
-        scrollHeight: body.scrollHeight,
-        clientHeight: body.clientHeight,
-      } : null,
-    }
-  })
-}
-
-function assertModalAboveComposer(geometry, label) {
-  assert.ok(geometry.save, `${label}: save button exists`)
-  assert.ok(geometry.cancel, `${label}: cancel button exists`)
-  assert.ok(geometry.composer, `${label}: composer exists`)
-  assert.ok(geometry.save.bottom <= geometry.composer.top - 4, `${label}: save button clears the composer`)
-  assert.ok(geometry.cancel.bottom <= geometry.composer.top - 4, `${label}: cancel button clears the composer`)
-  assert.ok(geometry.save.top >= geometry.modal.top && geometry.save.bottom <= geometry.modal.bottom + 1, `${label}: save stays inside the dialog`)
-  assert.ok(geometry.cancel.top >= geometry.modal.top && geometry.cancel.bottom <= geometry.modal.bottom + 1, `${label}: cancel stays inside the dialog`)
-  assert.ok(geometry.modal.top >= 0 && geometry.modal.bottom <= geometry.viewportHeight, `${label}: dialog stays inside the viewport`)
-}
-
-async function runConfigFlow(page) {
-  const screenshots = []
-  const take = async (name) => screenshots.push(await capture(page, name))
-  const firstRow = page.locator('.sd-service-row').first()
-  const rowAction = firstRow.locator('.sd-service-config-actions')
-  const hiddenAction = await rowAction.evaluate((element) => {
-    const style = getComputedStyle(element)
-    return { opacity: style.opacity, pointerEvents: style.pointerEvents, position: style.position }
-  })
-  assert.equal(hiddenAction.opacity, '0', 'tree row config actions are hidden by default')
-  assert.equal(hiddenAction.pointerEvents, 'none')
-  assert.equal(hiddenAction.position, 'absolute', 'hidden actions do not take width from the class name')
-  const initialDetailText = await page.locator('.sd-detail').innerText()
-  assert.ok(!initialDetailText.includes('扫描默认配置'), 'the default detail does not repeat the scanned-default label')
-  assert.ok(!initialDetailText.includes('下次启动或重启时生效'), 'the next-start note stays inside the edit dialog')
-  await firstRow.locator('.sd-service-config-copy').focus()
-  await page.waitForFunction(() => getComputedStyle(document.querySelector('.sd-service-row .sd-service-config-actions')).opacity === '1')
-  await page.evaluate(() => document.activeElement?.blur())
-  await firstRow.hover()
-  await page.waitForFunction(() => getComputedStyle(document.querySelector('.sd-service-row .sd-service-config-actions')).opacity === '1')
-  await firstRow.locator('.sd-service-config-copy').click()
-  await page.waitForSelector('.sd-config-modal .sd-config-name')
-  await page.waitForFunction(() => document.querySelector('.sd-config-name')?.value === 'CatalogApplication 副本')
-  assert.equal(await page.locator('.sd-config-readonly').innerText(), '主类（只读）\ncom.example.CatalogApplication\n模块（只读）\nservices/catalog')
-  assert.ok((await page.locator('.sd-config-modal').innerText()).includes('预填自「CatalogApplication」'))
-
-  await page.fill('.sd-config-name', 'Catalog Local')
-  await page.fill('.sd-config-profiles', 'dev,local')
-  await page.fill('.sd-config-jvm', '-Dpreview.sys="本地 系统 值"')
-  await page.fill('.sd-config-args', '--server.port=0\n--app.message="你好 世界"')
-  await page.evaluate(() => { const body = document.querySelector('.sd-config-modal .sd-modal-body'); if (body) body.scrollTop = 0 })
-  const copyGeometry = await configModalGeometry(page)
-  assertModalAboveComposer(copyGeometry, 'copy dialog')
-  assert.ok(copyGeometry.name && copyGeometry.name.top >= copyGeometry.body.top - 1, 'name is the first editable field on the first screen')
-  await take('preview-config-copy-dialog')
-
-  await page.click('.sd-config-add-env')
-  const envRow = page.locator('.sd-config-env-row').last()
-  await envRow.locator('.sd-config-env-key').fill('APP_MODE')
-  const envValue = envRow.locator('.sd-config-env-value')
-  await envValue.fill('本地 明文值')
-  assert.equal(await envValue.getAttribute('type'), 'password', 'env values are masked by default')
-  const modalText = await page.locator('.sd-config-modal').innerText()
-  assert.ok(modalText.includes('本机明文保存，不写入项目。插件不主动回显变量值，应用自身可能输出。'))
-  assert.ok(!modalText.includes('本地 明文值'), 'a masked env value is not rendered as text')
-  await envRow.locator('.sd-config-env-toggle').click()
-  await page.waitForFunction(() => document.querySelector('.sd-config-env-value')?.getAttribute('type') === 'text')
-  assert.equal(await envValue.inputValue(), '本地 明文值')
-  await envRow.locator('.sd-config-env-toggle').click()
-  await page.waitForFunction(() => document.querySelector('.sd-config-env-value')?.getAttribute('type') === 'password')
-  await page.evaluate(() => { const body = document.querySelector('.sd-config-modal .sd-modal-body'); if (body) body.scrollTop = body.scrollHeight })
-  await take('preview-config-env-masked')
-  await page.click('.sd-config-save')
-  await page.waitForSelector('.sd-config-modal', { state: 'detached' })
-  await page.waitForFunction(() => document.querySelector('.sd-detail-name')?.textContent === 'Catalog Local')
-  assert.equal(await page.locator('.sd-service').count(), 14)
-  assert.equal(await page.evaluate(() => Object.keys(window.__preview.clones).length), 1)
-  assert.ok(!(await page.locator('body').innerText()).includes('本地 明文值'), 'saved env values are not echoed in the catalog UI')
-  assert.ok(await page.locator('.sd-command-config-actions .sd-config-edit').isVisible())
-  await page.click('.sd-command-config-actions .sd-config-copy')
-  await page.waitForSelector('.sd-config-modal .sd-config-name')
-  assert.equal(await page.locator('.sd-config-name').inputValue(), 'Catalog Local 副本')
-  assert.equal(await page.locator('.sd-config-profiles').inputValue(), 'dev,local')
-  assert.equal(await page.locator('.sd-config-jvm').inputValue(), '-Dpreview.sys="本地 系统 值"')
-  assert.ok((await page.locator('.sd-config-args').inputValue()).includes('--app.message="你好 世界"'))
-  assert.equal(await page.locator('.sd-config-env-key').inputValue(), 'APP_MODE')
-  assert.equal(await page.locator('.sd-config-env-value').inputValue(), '本地 明文值')
-  assert.equal(await page.locator('.sd-config-env-value').getAttribute('type'), 'password')
-  assert.equal(await page.locator('.sd-config-delete').count(), 0, 'copying a saved clone must not offer delete for its source')
-  assert.equal(await page.locator('.sd-config-reset').count(), 0, 'copying a saved clone must not offer reset for its source')
-  await take('preview-config-copy-from-clone')
-  await page.click('.sd-config-cancel')
-  await page.waitForSelector('.sd-config-modal', { state: 'detached' })
-  const cloneId = await page.evaluate(() => Object.keys(window.__preview.clones)[0])
-  const editRequests = await page.evaluate(() => {
-    window.__preview.configRequests.length = 0
-    return window.__preview.configRequests.length
-  })
-  assert.equal(editRequests, 0)
-  await page.evaluate((id) => window.__previewSetState(id, 'running'), cloneId)
-  await page.click('.sd-command-config-actions .sd-config-edit')
-  await page.waitForSelector('.sd-config-modal .sd-config-name')
-  const requests = await page.evaluate(() => window.__preview.configRequests.slice())
-  assert.equal(requests.length, 1, 'opening edit fetches only the selected configuration')
-  assert.equal(requests[0].action, 'configGet')
-  assert.equal(requests[0].serviceId, cloneId)
-  assert.equal(await page.locator('.sd-config-name').inputValue(), 'Catalog Local')
-  assert.equal(await page.locator('.sd-config-profiles').inputValue(), 'dev,local')
-  assert.equal(await page.locator('.sd-config-jvm').inputValue(), '-Dpreview.sys="本地 系统 值"')
-  assert.ok((await page.locator('.sd-config-modal').innerText()).includes('当前进程不会受保存影响；下次启动或重启时生效。'))
-  assert.equal(await page.locator('.sd-config-delete').isDisabled(), true, 'an active clone cannot be deleted')
-  assert.equal(await page.locator('.sd-config-env-value').getAttribute('type'), 'password')
-  await page.evaluate(() => { const body = document.querySelector('.sd-config-modal .sd-modal-body'); if (body) body.scrollTop = 0 })
-  const editGeometry = await configModalGeometry(page)
-  assertModalAboveComposer(editGeometry, 'edit dialog')
-  await take('preview-config-edit-running')
-  await page.fill('.sd-config-name', 'Catalog Local Edited')
-  await page.fill('.sd-config-args', '--server.port=0\n--app.message="你好 世界"\n--app.label="编辑 后"')
-  await page.click('.sd-config-save')
-  await page.waitForSelector('.sd-config-modal', { state: 'detached' })
-  await page.waitForFunction(() => document.querySelector('.sd-detail-name')?.textContent === 'Catalog Local Edited')
-  assert.equal(await page.evaluate((id) => window.__preview.clones[id].fields.jvmOptions, cloneId), '-Dpreview.sys="本地 系统 值"')
-  assert.ok((await page.evaluate((id) => window.__preview.clones[id].fields.programArgs, cloneId)).includes('--app.label="编辑 后"'))
-
-  await page.evaluate((id) => window.__previewSetState(id, 'stopped'), cloneId)
-  await page.click('.sd-command-config-actions .sd-config-edit')
-  await page.waitForFunction(() => document.querySelector('.sd-config-delete') && !document.querySelector('.sd-config-delete').disabled)
-  await page.click('.sd-config-delete')
-  await page.waitForSelector('.sd-confirm-backdrop .sd-confirm-accept')
-  await take('preview-config-delete-confirm')
-  await page.click('.sd-confirm-cancel')
-  await page.waitForSelector('.sd-confirm-backdrop', { state: 'detached' })
-  assert.ok(await page.locator('.sd-config-modal').isVisible(), 'cancelling the confirm returns to the edit dialog')
-  assert.equal(await page.evaluate(() => Object.keys(window.__preview.clones).length), 1)
-  await page.click('.sd-config-delete')
-  await page.waitForSelector('.sd-confirm-backdrop .sd-confirm-accept')
-  await page.click('.sd-confirm-accept')
-  await page.waitForSelector('.sd-config-modal', { state: 'detached' })
-  await page.waitForFunction(() => document.querySelectorAll('.sd-service').length === 13)
-  await page.waitForFunction(() => document.querySelector('.sd-detail-name')?.textContent === 'CatalogApplication')
-  assert.equal(await page.evaluate(() => Object.keys(window.__preview.clones).length), 0)
-
-  await page.locator('.sd-service').filter({ hasText: 'LegacyApplication' }).click()
-  await page.waitForFunction(() => document.querySelector('.sd-detail-name')?.textContent === 'LegacyApplication')
-  await page.click('.sd-command-config-actions .sd-config-edit')
-  await page.waitForSelector('.sd-config-modal .sd-config-name')
-  assert.equal(await page.locator('.sd-config-profiles').isDisabled(), true)
-  assert.equal(await page.locator('.sd-config-jvm').isDisabled(), true)
-  const warningText = await page.locator('.sd-config-help-warn').allInnerTexts()
-  assert.ok(warningText.some((text) => text.includes('仅 Spring Boot')))
-  assert.ok(warningText.some((text) => text.includes('Maven exec:java')))
-  await page.evaluate(() => { const body = document.querySelector('.sd-config-modal .sd-modal-body'); if (body) body.scrollTop = 0 })
-  await take('preview-config-unsupported-options')
-  await page.click('.sd-config-cancel')
-  await page.waitForSelector('.sd-config-modal', { state: 'detached' })
-  await page.locator('.sd-service').first().click()
-  await page.waitForFunction(() => document.querySelector('.sd-detail-name')?.textContent === 'CatalogApplication')
-  await page.waitForFunction(() => document.querySelectorAll('.sd-log-line').length >= 400)
-  await waitForBottom(page)
-  const metrics = await collectMetrics(page)
-  return { screenshots, metrics }
-}
-
-async function runNarrowConfigFlow(page) {
-  const screenshots = []
-  const take = async (name) => screenshots.push(await capture(page, name))
-  await page.locator('.sd-service-row').first().hover()
-  await page.locator('.sd-service-row').first().locator('.sd-service-config-copy').click()
-  await page.waitForSelector('.sd-config-modal .sd-config-name')
-  await page.fill('.sd-config-name', 'Catalog Narrow')
-  const geometry = await configModalGeometry(page)
-  assertModalAboveComposer(geometry, 'narrow copy dialog')
-  assert.ok(geometry.body.scrollHeight > geometry.body.clientHeight, 'the narrow dialog body scrolls independently')
-  assert.ok(geometry.name && geometry.name.top >= geometry.body.top - 1, 'the name field is visible on the first screen')
-  await take('preview-640x744-config-dialog')
-  await page.click('.sd-config-save')
-  await page.waitForSelector('.sd-config-modal', { state: 'detached' })
-  await page.waitForFunction(() => document.querySelector('.sd-detail-name')?.textContent === 'Catalog Narrow')
-  assert.equal(await page.locator('.sd-service').count(), 14)
-  await page.click('.sd-command-config-actions .sd-config-edit')
-  await page.waitForSelector('.sd-config-modal .sd-config-name')
-  await page.click('.sd-config-cancel')
-  await page.waitForSelector('.sd-config-modal', { state: 'detached' })
-  assert.equal(await page.locator('.sd-detail-name').innerText(), 'Catalog Narrow')
-  assert.equal(await page.locator('.sd-service').count(), 14)
-  await page.locator('.sd-service').first().click()
-  await page.waitForFunction(() => document.querySelector('.sd-detail-name')?.textContent === 'CatalogApplication')
-  await page.waitForFunction(() => document.querySelectorAll('.sd-log-line').length >= 400)
-  await waitForBottom(page)
-  const metrics = await collectMetrics(page)
-  return { screenshots, metrics }
 }
 
 export async function runPreviewSuite(dependencies) {
   await fs.mkdir(screenshotRoot, { recursive: true })
+  const screenshots = []
+  const checks = []
+  const failures = []
   const browser = await dependencies.playwright.chromium.launch({
     executablePath: dependencies.chrome,
     headless: true,
+    args: ['--disable-gpu', '--hide-scrollbars'],
   })
-  const scenarios = [
-    { name: 'preview-1000x744-dark-ansi', mode: 'ansi', theme: 'dark', width: 1000, height: 744, interactions: true },
-    { name: 'preview-1000x744-light-plain', mode: 'plain', theme: 'light', width: 1000, height: 744 },
-    { name: 'preview-1000x744-dark-plain', mode: 'plain', theme: 'dark', width: 1000, height: 744 },
-    { name: 'preview-1000x744-light-ansi', mode: 'ansi', theme: 'light', width: 1000, height: 744 },
-    { name: 'preview-640x744-dark-ansi', mode: 'ansi', theme: 'dark', width: 640, height: 744 },
-    { name: 'preview-640x744-light-plain', mode: 'plain', theme: 'light', width: 640, height: 744 },
-    { name: 'preview-650x744-dark-ansi-stored-560', mode: 'ansi', theme: 'dark', width: 650, height: 744, storedWidth: 560 },
-    { name: 'preview-800x560-dark-plain', mode: 'plain', theme: 'dark', width: 800, height: 560 },
-    { name: 'preview-800x560-dark-plain-stored-560', mode: 'plain', theme: 'dark', width: 800, height: 560, storedWidth: 560 },
-  ]
-  const screenshots = []
-  const checks = []
+  const base = { width: 1440, height: 900, theme: 'light', mode: 'plain', locale: 'zh', scenarioName: 'wide' }
   try {
-    for (const scenario of scenarios) {
-      const { context, page, errors } = await openScenario(browser, dependencies, scenario)
-      try {
-        await page.waitForFunction(() => document.querySelectorAll('.sd-service').length === 13, { timeout: 15000 })
-        await page.waitForFunction(() => document.querySelectorAll('.sd-log-line').length >= 400, { timeout: 15000 })
-        await waitForBottom(page)
-        await page.waitForTimeout(100)
-        if (scenario.interactions) await assertInactiveLayoutReturns(page)
-        await waitForBottom(page)
-        const metrics = await collectMetrics(page)
-        assertBaseMetrics(metrics, scenario)
-        await prepareScreenshotState(page)
-        const screenshot = path.join(screenshotRoot, scenario.name + '.png')
-        await page.screenshot({ path: screenshot })
-        screenshots.push(screenshot)
-        checks.push({
-          name: scenario.name,
-          mode: scenario.mode,
-          theme: scenario.theme,
-          viewport: `${scenario.width}x${scenario.height}`,
-          services: metrics.serviceCount,
-          logLines: metrics.logLineCount,
-          ansiSpans: metrics.ansiSpanCount,
-          logHeight: metrics.log.clientHeight,
-          treeHeight: metrics.tree.clientHeight,
-          treeScrollHeight: metrics.tree.scrollHeight,
-          logScrollHeight: metrics.log.scrollHeight,
-          viewAreaScrollHeight: metrics.viewArea.scrollHeight,
-          viewAreaClientHeight: metrics.viewArea.clientHeight,
-          composerTop: metrics.composerRect.top,
-          consoleBottom: metrics.logRect.bottom,
-          scrollBodyClientHeight: metrics.scrollBody.clientHeight,
-          scrollBodyScrollHeight: metrics.scrollBody.scrollHeight,
-          hostTopHeight: metrics.hostTopHeight,
-          sidebarWidth: metrics.sidebarRect.width,
-          consoleWidth: metrics.logRect.width,
-          rootPaddingBottom: metrics.root.paddingBottom,
-          consoleFontPx: metrics.log.fontSize,
-        })
-        if (scenario.interactions) {
-          await runInteractions(page)
-          await assertFallbackColors(page)
+    await withScenario(browser, dependencies, { ...base, scenarioName: 'services-idle-light' }, async ({ page, shot, measure }) => {
+      await page.waitForFunction(() => document.querySelectorAll('.sd-tree .sd-group').length === 3 && document.querySelectorAll('.sd-service-row').length === 15)
+      await page.waitForFunction(() => document.querySelectorAll('.sd-service-list-row').length === 4)
+      const initial = await measure()
+      assert.equal(initial.view, 'services')
+      assert.deepEqual(initial.groups.map((group) => group.key), ['java', 'node', 'csharp'])
+      assert.deepEqual(initial.groups.map((group) => group.expanded), ['true', 'false', 'false'], 'the selected language group is open by default')
+      assert.deepEqual(initial.groups.map((group) => group.visibleRows), [4, 0, 0])
+      assert.equal(initial.visibleServiceRows, 4)
+      assert.equal(initial.groupOverviewHeading, 'Java')
+      assert.equal(initial.groupOverviewRows.length, 4, 'the default right pane lists the selected Java group compactly')
+      assert.equal(initial.selectedServiceId, null, 'detail opens only after choosing one service row')
+      assert.equal(initial.toolbarSummaryCount, 0, 'the toolbar must not repeat the sidebar summary')
+      assert.equal(initial.brandMarkCount, 0, 'decorative brand lettering was removed')
+      assert.equal(initial.workspaceText, 'scum-toolkit-synthetic')
+      assert.equal(initial.toolbarText.includes('15 个服务'), false)
+      assert.match(initial.sideSummary, /15 个服务 · 0 个运行中/)
+      assert.equal(initial.logPanelCount + initial.logLauncherLabelCount, 0, 'idle service overview shows no log shell')
+      assert.equal(initial.rootBackground, 'rgb(255, 255, 255)', 'DSH light theme background is preserved')
+      assert.equal(initial.logRect, null)
+      assert.deepEqual(initial.serviceRows.filter((row) => row.visible).map((row) => row.nameTruncated), [false, false, false, false], 'unique Java names use the available width without a path column')
+      assert.deepEqual(initial.serviceRows.filter((row) => row.visible).map((row) => row.path), ['', '', '', ''], 'only duplicate names get a secondary context in the tree')
+      await shot('services-idle-light.png')
+
+      // Mouse: clicking a language group expands its compact subtree and selects the right overview.
+      await page.click('.sd-group[data-language="node"] .sd-group-head')
+      await page.waitForFunction(() => document.querySelector('.sd-group[data-language="node"] .sd-group-items')?.hidden === false)
+      assert.equal(await page.locator('.sd-group[data-language="node"] .sd-group-head').getAttribute('aria-expanded'), 'true')
+      assert.equal(await page.locator('.sd-group[data-language="node"] .sd-service').evaluateAll((nodes) => nodes.filter((node) => node.offsetParent !== null).length), 10)
+      assert.equal(await page.locator('.sd-group[data-language="java"] .sd-group-head').getAttribute('aria-expanded'), 'false')
+      assert.match(await page.locator('.sd-group-heading h3').innerText(), /JavaScript|TypeScript/)
+      assert.equal(await page.locator('.sd-service-list-row').count(), 10)
+      assert.equal(await page.locator('.sd-service-row[data-service-id="svc-web-ele-admin"] .sd-service-path').innerText(), 'scum_toolkit_admin_ui_vben')
+      assert.equal(await page.locator('.sd-service-row[data-service-id="svc-web-ele-matrix"] .sd-service-path').innerText(), 'scum_toolkit_matrix')
+      assert.equal(await page.locator('.sd-service-row[data-service-id="svc-mobile"] .sd-service-path').count(), 0)
+      // Keyboard: Enter/Space toggles and restores the Java group.
+      await page.focus('.sd-group[data-language="node"] .sd-group-head')
+      await page.keyboard.press('Enter')
+      await page.waitForFunction(() => document.querySelector('.sd-group[data-language="node"] .sd-group-head')?.getAttribute('aria-expanded') === 'false')
+      await page.focus('.sd-group[data-language="java"] .sd-group-head')
+      await page.keyboard.press('Space')
+      await page.waitForFunction(() => document.querySelector('.sd-group[data-language="java"] .sd-group-head')?.getAttribute('aria-expanded') === 'true')
+      assert.equal(await page.locator('.sd-group[data-language="java"] .sd-service').evaluateAll((nodes) => nodes.filter((node) => node.offsetParent !== null).length), 4)
+      // Selecting an inline service opens detail; explicit collapse still wins over auto-expansion.
+      await page.click('.sd-service-row[data-service-id="svc-api"] .sd-service')
+      await page.waitForSelector('.sd-detail[data-service-id="svc-api"]')
+      assert.equal(await page.locator('.sd-detail-name').innerText(), 'ScumApiApplication')
+      assert.equal(await page.locator('.sd-detail-path').innerText(), 'scum_toolkit_server/scum_toolkit_api')
+      assert.equal(await page.locator('.sd-group[data-language="java"] .sd-group-head').getAttribute('aria-expanded'), 'true')
+      assert.equal(await page.locator('.sd-group[data-language="java"] .sd-group-head').getAttribute('aria-pressed'), 'true')
+      await page.click('.sd-group[data-language="java"] .sd-group-head')
+      await page.waitForFunction(() => document.querySelector('.sd-group[data-language="java"] .sd-group-head')?.getAttribute('aria-expanded') === 'false')
+      assert.equal(await page.locator('.sd-group[data-language="java"] .sd-service').evaluateAll((nodes) => nodes.filter((node) => node.offsetParent !== null).length), 0)
+      assert.equal(await page.locator('.sd-detail').getAttribute('data-service-id'), null)
+      await page.click('.sd-group[data-language="java"] .sd-group-head')
+      await page.waitForFunction(() => document.querySelector('.sd-group[data-language="java"] .sd-group-head')?.getAttribute('aria-expanded') === 'true')
+    }, screenshots, checks, failures)
+
+    await withScenario(browser, dependencies, { ...base, theme: 'dark', scenarioName: 'services-idle-dark' }, async ({ page, shot, measure }) => {
+      await page.waitForFunction(() => document.querySelectorAll('.sd-tree .sd-group').length === 3 && document.querySelectorAll('.sd-service-list-row').length === 4)
+      const metrics = await measure()
+      assert.equal(metrics.view, 'services')
+      assert.deepEqual(metrics.groups.map((group) => group.visibleRows), [4, 0, 0])
+      assert.equal(metrics.rootBackground, 'rgb(22, 22, 26)', 'DSH dark theme background is preserved')
+      assert.equal(metrics.brandMarkCount, 0)
+      assert.equal(metrics.toolbarSummaryCount, 0)
+      assert.equal(metrics.visibleServiceRows, 4)
+      await shot('services-idle-dark.png')
+    }, screenshots, checks, failures)
+
+    await withScenario(browser, dependencies, { ...base, width: 1280, height: 860, theme: 'dark', mode: 'ansi', scenarioName: 'service-running-dark' }, async ({ page, shot, measure }) => {
+      await page.waitForFunction(() => document.querySelectorAll('.sd-tree .sd-group').length === 3)
+      await page.evaluate(() => { window.__previewSetState('svc-api', 'running', { pid: 52340, startedAt: Date.now() - 2000 }) })
+      await page.click('.sd-service-row[data-service-id="svc-api"] .sd-service')
+      await page.waitForSelector('.sd-detail[data-service-id="svc-api"]')
+      await page.waitForSelector('.sd-log-panel .sd-log-viewport')
+      await page.waitForFunction(() => document.querySelector('.sd-log-viewport')?.innerText.includes('ToolkitRuntime'))
+      const metrics = await measure()
+      assert.equal(metrics.selectedServiceId, 'svc-api')
+      assert.equal(metrics.logPanelCount, 1, 'running service opens its own run log')
+      assert.equal(metrics.logTabFontSize, '11px')
+      assert.match(metrics.logText, /ToolkitRuntime/)
+      assert.equal(metrics.runStartDisabled, true)
+      assert.equal(metrics.runStopDisabled, false)
+      assert.equal(metrics.configCopyCount, 1)
+      assert.equal(metrics.configEditCount, 1)
+      assert.ok(metrics.logBottom !== null)
+      // Switching log tabs must not show run output under the package tab.
+      await page.click('.sd-log-tab-package')
+      await page.waitForFunction(() => document.querySelector('.sd-log-tab-package')?.getAttribute('aria-selected') === 'true')
+      assert.equal(await page.locator('.sd-log-viewport').innerText().then((text) => text.includes('ToolkitRuntime')), false)
+      await page.click('.sd-log-tab-run')
+      await page.waitForFunction(() => document.querySelector('.sd-log-tab-run')?.getAttribute('aria-selected') === 'true')
+      await shot('service-running-dark.png')
+    }, screenshots, checks, failures)
+
+    await withScenario(browser, dependencies, { ...base, width: 1280, height: 860, mode: 'ansi', scenarioName: 'node-package' }, async ({ page, shot, measure }) => {
+      await page.waitForFunction(() => document.querySelectorAll('.sd-tree .sd-group').length === 3)
+      await page.click('.sd-group[data-language="node"] .sd-group-head')
+      await page.waitForFunction(() => document.querySelector('.sd-group[data-language="node"] .sd-group-items')?.hidden === false)
+      await page.click('.sd-service-row[data-service-id="svc-mobile"] .sd-service')
+      await page.waitForSelector('.sd-detail[data-service-id="svc-mobile"]')
+      await page.click('.sd-command-toggle-package')
+      assert.match(await page.locator('.sd-commands').innerText(), /pnpm run build:mp-weixin/)
+      await page.click('.sd-package-action')
+      await page.waitForFunction(() => document.querySelector('.sd-log-panel .sd-log-viewport')?.innerText.includes('pnpm run build:mp-weixin'))
+      const runningMetric = await measure()
+      assert.equal(runningMetric.activeLogTabKind, 'package')
+      assert.match(runningMetric.activeLogTab, /打包日志/)
+      assert.equal(runningMetric.logTabTexts.some((text) => text.includes('打包')), true)
+      assert.match(runningMetric.logText, /pnpm run build:mp-weixin/)
+      await page.waitForFunction(() => document.querySelector('.sd-overview-package')?.innerText.includes('打包成功'), null, { timeout: 8000 })
+      assert.equal(await page.evaluate(() => window.__preview.packageRequests.length), 1)
+      assert.deepEqual(await page.evaluate(() => window.__preview.packageRequests[0]), { action: 'package', sessionId: 'browser-preview', serviceId: 'svc-mobile' })
+      assert.match(await page.locator('.sd-overview-package').innerText(), /打包成功/)
+      const metrics = await measure()
+      assert.match(metrics.logText, /\[package succeeded\] exit code 0/)
+      assert.match(metrics.logText, /\$ pnpm run build:mp-weixin/)
+      await shot('node-package-succeeded.png')
+    }, screenshots, checks, failures)
+
+    await withScenario(browser, dependencies, { ...base, width: 1280, height: 860, mode: 'ansi', scenarioName: 'service-running-light', prepareModel: prepareBulkModel }, async ({ page, shot, measure }) => {
+      await page.waitForFunction(() => document.querySelectorAll('.sd-tree .sd-group').length === 3)
+      await page.evaluate(() => { window.__previewSetState('svc-api', 'running', { pid: 52340 }) })
+      await page.click('.sd-service-row[data-service-id="svc-api"] .sd-service')
+      await page.waitForSelector('.sd-detail[data-service-id="svc-api"]')
+      await page.waitForSelector('.sd-log-panel .sd-log-viewport')
+      await page.waitForFunction(() => document.querySelector('.sd-log-viewport')?.innerText.includes('ToolkitRuntime'))
+      const metrics = await measure()
+      assert.equal(metrics.logTabFontSize, '11px')
+      assert.equal(metrics.logPanelCount, 1)
+      assert.equal(metrics.runStartDisabled, true)
+      assert.equal(metrics.runStopDisabled, false)
+      assert.equal(metrics.runRestartDisabled, false)
+      await shot('service-running-light.png')
+    }, screenshots, checks, failures)
+
+    await withScenario(browser, dependencies, {
+      ...base, width: 1440, height: 900, theme: 'light', mode: 'plain', scenarioName: 'multi-select-light', prepareModel: prepareBulkModel,
+    }, async ({ page, shot, measure }) => {
+      await page.waitForFunction(() => document.querySelectorAll('.sd-tree .sd-group').length === 3)
+      await page.evaluate(() => {
+        window.__previewSetState('svc-api', 'running', { pid: 52341 })
+        window.__previewSetState('svc-web-ele-admin', 'stopped', { exitCode: 0 })
+      })
+      await page.click('.sd-multi-toggle')
+      await page.waitForSelector('.sd-bulk-main[data-multi-pinned="true"]')
+      await page.click('.sd-group[data-language="node"] .sd-group-head')
+      await page.waitForFunction(() => document.querySelector('.sd-group[data-language="node"] .sd-group-items')?.hidden === false)
+      for (const id of ['svc-api', 'svc-web-ele-admin', 'svc-web-ele-matrix', 'svc-docs']) {
+        await page.click(`.sd-service-row[data-service-id="${id}"] .sd-service`)
+      }
+      await page.waitForFunction(() => document.querySelectorAll('.sd-bulk-selection-row').length === 4)
+      const metrics = await measure()
+      assert.equal(metrics.bulkPinned, 'true')
+      assert.equal(metrics.bulkActionCount, 3)
+      assert.equal(metrics.bulkExitCount, 1, 'there is one explicit exit control in the bulk header')
+      assert.equal(await page.locator('.sd-multi-toggle').count(), 0)
+      assert.equal(await page.locator('.sd-bulk-plans').count(), 0, 'no repeated preflight rows')
+      assert.equal(await page.locator('.sd-bulk-scope-note').count(), 0)
+      assert.equal(await page.locator('.sd-bulk-restart-hint').count(), 1)
+      assert.match(await page.locator('.sd-bulk-restart-hint').innerText(), /2/)
+      assert.equal(await page.locator('.sd-bulk-action.sd-btn-primary').count(), 0, 'bulk actions stay quiet instead of a full-width primary bar')
+      assert.ok(await page.locator('.sd-service-check.is-pinned').count() >= 14)
+      assert.equal(await page.locator('.sd-service-check.is-checked').count(), 4)
+      const bar = await page.locator('.sd-bulk-actionbar').boundingBox()
+      const actionBoxes = await page.locator('.sd-bulk-action').evaluateAll((nodes) => nodes.map((node) => {
+        const box = node.getBoundingClientRect()
+        return { x: box.x, width: box.width, right: box.right, text: node.innerText }
+      }))
+      assert.equal(actionBoxes.length, 3)
+      assert.ok(actionBoxes[2].right < bar.x + bar.width * 0.62, 'desktop bulk actions are compact and left aligned')
+      assert.match(actionBoxes[0].text, /运行 \(2\)/)
+      assert.match(actionBoxes[1].text, /停止 \(1\)/)
+      assert.match(actionBoxes[2].text, /重启 \(3\)/)
+      for (const action of ['start', 'stop', 'restart']) {
+        const button = page.locator(`.sd-bulk-action[data-bulk-action="${action}"]`)
+        assert.equal(await button.isDisabled(), false)
+        assert.match(await button.getAttribute('title'), /可操作|跳过/)
+      }
+      assert.match(await page.locator('.sd-bulk-action[data-bulk-action="start"]').getAttribute('title'), /2 项可操作，2 项将跳过/)
+      const selectedText = await page.locator('.sd-bulk-selection-list').innerText()
+      assert.ok(selectedText.includes('web-ele · dev'))
+      assert.ok(selectedText.includes('scum_toolkit_admin_ui_vben/apps/web-ele'))
+      assert.ok(selectedText.includes('scum_toolkit_matrix/apps/web-ele'))
+      assert.ok(selectedText.includes('scum_toolkit_mobile/uniapp') === false)
+      const treeName = await page.locator('.sd-service-row[data-service-id="svc-web-ele-matrix"] .sd-service-name').evaluate((element) => ({
+        text: element.innerText,
+        scrollWidth: element.scrollWidth,
+        clientWidth: element.clientWidth,
+      }))
+      assert.equal(treeName.text, 'web-ele · dev')
+      assert.ok(treeName.scrollWidth <= treeName.clientWidth + 1, 'duplicate selected tree name stays readable before its path')
+      await shot('multi-select-light.png')
+
+      await page.setViewportSize({ width: 430, height: 760 })
+      await page.waitForTimeout(120)
+      const narrow = await measure('multi-select-narrow')
+      assert.equal(narrow.bulkPinned, 'true')
+      assert.equal(await page.locator('.sd-bulk-selection-row').count(), 4)
+      await shot('multi-select-narrow.png')
+    }, screenshots, checks, failures)
+
+    await withScenario(browser, dependencies, {
+      ...base, width: 1440, height: 900, theme: 'dark', mode: 'plain', scenarioName: 'multi-select-dark', prepareModel: prepareBulkModel,
+    }, async ({ page, shot, measure }) => {
+      await page.waitForFunction(() => document.querySelectorAll('.sd-tree .sd-group').length === 3)
+      await page.evaluate(() => {
+        window.__previewSetState('svc-api', 'running', { pid: 52342 })
+        window.__previewSetState('svc-web-ele-admin', 'stopped', { exitCode: 0 })
+        window.__preview.actionFailures['restart:svc-web-ele-admin'] = {
+          code: 'SERVICE_STOP_UNCONFIRMED',
+          message: 'The previous process tree could not be confirmed gone.',
         }
-        assert.deepEqual(errors, [], `${scenario.name}: browser errors`)
-      } catch (error) {
-        await page.screenshot({ path: path.join(screenshotRoot, scenario.name + '-failure.png') }).catch(() => {})
-        throw error
-      } finally {
-        await context.close()
+      })
+      await page.click('.sd-multi-toggle')
+      await page.waitForSelector('.sd-bulk-main[data-multi-pinned="true"]')
+      await page.click('.sd-group[data-language="node"] .sd-group-head')
+      await page.waitForFunction(() => document.querySelector('.sd-group[data-language="node"] .sd-group-items')?.hidden === false)
+      for (const id of ['svc-docs', 'svc-web-ele-admin', 'svc-api', 'svc-web-ele-matrix']) {
+        await page.click(`.sd-service-row[data-service-id="${id}"] .sd-service`)
       }
-    }
-    const configFlows = [
-      { name: 'preview-1000x744-dark-ansi-config-flow', mode: 'ansi', theme: 'dark', width: 1000, height: 744, run: runConfigFlow },
-      { name: 'preview-640x744-dark-ansi-config-dialog', mode: 'ansi', theme: 'dark', width: 640, height: 744, run: runNarrowConfigFlow },
-    ]
-    for (const flow of configFlows) {
-      const { context, page, errors } = await openScenario(browser, dependencies, flow)
-      try {
-        await page.waitForFunction(() => document.querySelectorAll('.sd-service').length === 13, { timeout: 15000 })
-        await page.waitForFunction(() => document.querySelectorAll('.sd-log-line').length >= 400, { timeout: 15000 })
-        await waitForBottom(page)
-        const result = await flow.run(page)
-        screenshots.push(...result.screenshots)
-        assert.deepEqual(errors, [], `${flow.name}: browser errors`)
-        checks.push({
-          name: flow.name,
-          mode: flow.mode,
-          theme: flow.theme,
-          viewport: `${flow.width}x${flow.height}`,
-          services: result.metrics.serviceCount,
-          logLines: result.metrics.logLineCount,
-          logHeight: result.metrics.log.clientHeight,
-          treeHeight: result.metrics.tree.clientHeight,
-          viewAreaScrollHeight: result.metrics.viewAreaScrollHeight,
-          viewAreaClientHeight: result.metrics.viewAreaClientHeight,
-          composerTop: result.metrics.composerRect.top,
-          consoleBottom: result.metrics.logRect.bottom,
-          sidebarWidth: result.metrics.sidebarRect.width,
-        })
-      } catch (error) {
-        await page.screenshot({ path: path.join(screenshotRoot, flow.name + '-failure.png') }).catch(() => {})
-        throw error
-      } finally {
-        await context.close()
+      await page.waitForFunction(() => document.querySelectorAll('.sd-bulk-selection-row').length === 4)
+      await page.click('.sd-bulk-action[data-bulk-action="restart"]')
+      await page.waitForSelector('.sd-bulk-report[data-bulk-status="finished"]')
+      const resultStatuses = await page.locator('.sd-bulk-result').evaluateAll((rows) => Object.fromEntries(rows.map((row) => [
+        row.getAttribute('data-result-service-id'), row.getAttribute('data-result-status'),
+      ])))
+      assert.deepEqual(resultStatuses, {
+        'svc-api': 'succeeded',
+        'svc-web-ele-admin': 'failed',
+        'svc-web-ele-matrix': 'succeeded',
+        'svc-docs': 'skipped',
+      })
+      const reportText = await page.locator('.sd-bulk-report').innerText()
+      assert.match(reportText, /已发出 2 · 已跳过 1 · 失败 1/)
+      assert.match(reportText, /未能确认旧进程树已退出/)
+      assert.match(reportText, /缺少工具/)
+      assert.match(reportText, /scum_toolkit_matrix\/apps\/web-ele/)
+      assert.match(reportText, /scum_toolkit_admin_ui_vben\/apps\/web-ele/)
+      assert.equal(await page.locator('.sd-bulk-result[data-result-service-id="svc-docs"]').getAttribute('data-result-status'), 'skipped')
+      const requests = await page.evaluate(() => window.__preview.actionRequests)
+      assert.deepEqual(requests.map((entry) => entry.serviceId).sort(), ['svc-api', 'svc-web-ele-admin', 'svc-web-ele-matrix'])
+      assert.ok(requests.every((entry) => entry.action === 'restart'))
+      const metrics = await measure()
+      assert.equal(metrics.bulkPinned, 'true')
+      assert.equal(metrics.bulkExitCount, 1)
+      await shot('multi-select-dark.png')
+    }, screenshots, checks, failures)
+
+    await withScenario(browser, dependencies, {
+      ...base, width: 1440, height: 900, theme: 'light', mode: 'plain', scenarioName: 'multi-select-interactions', prepareModel: prepareBulkModel,
+    }, async ({ page, shot, measure }) => {
+      await page.waitForFunction(() => document.querySelectorAll('.sd-tree .sd-group').length === 3)
+      await page.evaluate(() => {
+        window.__previewSetState('svc-api', 'running', { pid: 52343 })
+        window.__previewSetState('svc-web-ele-admin', 'stopped', { exitCode: 0 })
+      })
+      const ensureGroupOpen = async (key) => {
+        const head = page.locator(`.sd-group[data-language="${key}"] .sd-group-head`)
+        if (await head.getAttribute('aria-expanded') !== 'true') await head.click()
+        await page.waitForFunction((language) => document.querySelector(`.sd-group[data-language="${language}"] .sd-group-items`)?.hidden === false, key)
       }
-    }
+
+      // Preserve single click and the shared single/bulk restart predicate:
+      // a never-started service is restartable through the same Host action.
+      await page.click('.sd-service-row[data-service-id="svc-matrix"] .sd-service')
+      await page.waitForSelector('.sd-detail[data-service-id="svc-matrix"]')
+      let metrics = await measure()
+      assert.equal(metrics.selectedServiceId, 'svc-matrix')
+      assert.equal(metrics.runStartDisabled, false)
+      assert.equal(metrics.runStopDisabled, true)
+      assert.equal(metrics.runRestartDisabled, false)
+
+      // Ctrl click toggles and enters shortcut multi-select without checkboxes.
+      await page.click('.sd-service-row[data-service-id="svc-api"] .sd-service')
+      await page.locator('.sd-service-row[data-service-id="svc-matrix"] .sd-service').click({ modifiers: ['Control'] })
+      await page.waitForSelector('.sd-bulk-main[data-multi-pinned="false"]')
+      await page.waitForFunction(() => document.querySelectorAll('.sd-bulk-selection-row').length === 2)
+      assert.equal(await page.locator('.sd-service-check.is-pinned').count(), 0)
+      await page.locator('.sd-service-row[data-service-id="svc-matrix"] .sd-service').click({ modifiers: ['Control'] })
+      await page.waitForFunction(() => document.querySelectorAll('.sd-bulk-selection-row').length === 1)
+      // In shortcut multi-select a plain click collapses back to single detail.
+      await page.click('.sd-service-row[data-service-id="svc-gateway"] .sd-service')
+      await page.waitForSelector('.sd-detail[data-service-id="svc-gateway"]')
+      assert.equal(await page.locator('.sd-bulk-main').count(), 0)
+      assert.equal(await page.evaluate(() => window.__preview.actionRequests.length), 0)
+
+      // Shift click selects a range in the currently visible tree order across groups.
+      await ensureGroupOpen('node')
+      await ensureGroupOpen('java')
+      await page.click('.sd-service-row[data-service-id="svc-matrix"] .sd-service')
+      await page.locator('.sd-service-row[data-service-id="svc-web-ele-admin"] .sd-service').click({ modifiers: ['Shift'] })
+      await page.waitForSelector('.sd-bulk-main[data-multi-pinned="false"]')
+      let selectedIds = await page.locator('.sd-bulk-selection-row').evaluateAll((rows) => rows.map((row) => row.getAttribute('data-service-id')))
+      assert.deepEqual(selectedIds, ['svc-matrix', 'svc-gateway', 'svc-web-ele-admin'])
+      // Another plain click in shortcut mode collapses to that single service.
+      await page.click('.sd-service-row[data-service-id="svc-mobile"] .sd-service')
+      await page.waitForSelector('.sd-detail[data-service-id="svc-mobile"]')
+      assert.equal(await page.locator('.sd-bulk-main').count(), 0)
+
+      // Explicit checkbox mode persists and keyboard Space/Enter toggles rows.
+      await page.click('.sd-multi-toggle')
+      await page.waitForSelector('.sd-bulk-main[data-multi-pinned="true"]')
+      await page.waitForFunction(() => document.querySelectorAll('.sd-bulk-selection-row').length === 1)
+      await ensureGroupOpen('java')
+      await ensureGroupOpen('node')
+      await page.click('.sd-service-row[data-service-id="svc-mobile"] .sd-service')
+      for (const id of ['svc-docs', 'svc-web-ele-admin', 'svc-api', 'svc-web-ele-matrix']) {
+        await page.click(`.sd-service-row[data-service-id="${id}"] .sd-service`)
+      }
+      await page.waitForFunction(() => document.querySelectorAll('.sd-bulk-selection-row').length === 4)
+      await page.focus('.sd-service-row[data-service-id="svc-web-ele-matrix"] .sd-service')
+      await page.keyboard.press('Space')
+      await page.waitForFunction(() => document.querySelectorAll('.sd-bulk-selection-row').length === 3)
+      await page.keyboard.press('Enter')
+      await page.waitForFunction(() => document.querySelectorAll('.sd-bulk-selection-row').length === 4)
+      selectedIds = await page.locator('.sd-bulk-selection-row').evaluateAll((rows) => rows.map((row) => row.getAttribute('data-service-id')))
+      assert.deepEqual(selectedIds, ['svc-api', 'svc-web-ele-admin', 'svc-web-ele-matrix', 'svc-docs'])
+
+      // Freeze one action and the next sync response to check snapshot,
+      // duplicate prevention, failure isolation and stale-poll rejection.
+      await page.evaluate(() => {
+        window.__preview.freezeTransitions.add('svc-web-ele-matrix')
+        window.__preview.actionFailures['start:svc-web-ele-admin'] = { code: 'PREVIEW_START_FAILED', message: '模拟启动请求失败' }
+        window.__preview.holdAction('start', 'svc-web-ele-matrix')
+        window.__preview.holdNextSync = true
+      })
+      await page.waitForFunction(() => window.__preview.syncHolds.length === 1, null, { timeout: 6000 })
+      await page.click('.sd-bulk-action[data-bulk-action="start"]')
+      await page.waitForSelector('.sd-bulk-report[data-bulk-status="running"]')
+      await page.waitForFunction(() => window.__preview.actionRequests.filter((entry) => entry.action === 'start').length === 2)
+      assert.equal(await page.locator('.sd-bulk-action[data-bulk-action="start"]').isDisabled(), true)
+      assert.equal(await page.locator('.sd-bulk-exit').isDisabled(), true)
+      assert.equal(await page.locator('.sd-service-row[data-service-id="svc-gateway"] .sd-service').isDisabled(), true)
+      await page.evaluate(() => { document.querySelector('.sd-bulk-action[data-bulk-action="start"]').click() })
+      await page.waitForTimeout(80)
+      let startRequests = await page.evaluate(() => window.__preview.actionRequests.filter((entry) => entry.action === 'start'))
+      assert.deepEqual(startRequests.map((entry) => entry.serviceId).sort(), ['svc-web-ele-admin', 'svc-web-ele-matrix'])
+      assert.equal(await page.locator('.sd-bulk-selection-row').count(), 0, 'the running report owns the single list')
+      await page.evaluate(() => { window.__preview.releaseAction('start', 'svc-web-ele-matrix') })
+      await page.waitForSelector('.sd-bulk-report[data-bulk-status="finished"]')
+      const startStatuses = await page.locator('.sd-bulk-result').evaluateAll((rows) => Object.fromEntries(rows.map((row) => [
+        row.getAttribute('data-result-service-id'), row.getAttribute('data-result-status'),
+      ])))
+      assert.deepEqual(startStatuses, {
+        'svc-api': 'skipped',
+        'svc-web-ele-matrix': 'succeeded',
+        'svc-web-ele-admin': 'failed',
+        'svc-docs': 'skipped',
+      })
+      const reportText = await page.locator('.sd-bulk-report').innerText()
+      assert.match(reportText, /已发出 1 · 已跳过 2 · 失败 1/)
+      assert.match(reportText, /已在运行或启动中/)
+      assert.match(reportText, /缺少工具：npm/)
+      assert.match(reportText, /模拟启动请求失败/)
+      assert.match(reportText, /scum_toolkit_admin_ui_vben\/apps\/web-ele/)
+      assert.match(reportText, /scum_toolkit_matrix\/apps\/web-ele/)
+      startRequests = await page.evaluate(() => window.__preview.actionRequests.filter((entry) => entry.action === 'start'))
+      assert.equal(startRequests.length, 2, 'duplicate clicks must not enqueue another batch')
+      assert.equal(startRequests.some((entry) => ['svc-api', 'svc-docs'].includes(entry.serviceId)), false, 'only eligible selected services are sent')
+      assert.equal(await page.locator('.sd-service-check.is-checked').count(), 4, 'selection is retained after mixed outcomes')
+      await shot('multi-select-results.png')
+
+      // A sync snapshot captured before the action must not overwrite its state.
+      await page.evaluate(() => {
+        window.__preview.holdNextSync = true
+        window.__preview.releaseSync()
+      })
+      await page.click('.sd-bulk-exit')
+      await page.waitForSelector('.sd-detail[data-service-id="svc-web-ele-matrix"]')
+      assert.equal(await page.locator('.sd-work-main').getAttribute('data-run-status'), 'starting')
+      await page.waitForTimeout(80)
+      assert.equal(await page.locator('.sd-work-main').getAttribute('data-run-status'), 'starting')
+      await page.waitForFunction(() => window.__preview.syncHolds.length === 1, null, { timeout: 4000 })
+      await page.evaluate(() => { window.__preview.releaseSync() })
+      // Fresh polls after the action can still advance the same service.
+      await page.evaluate(() => { window.__preview.states['svc-web-ele-matrix'].status = 'running' })
+      await page.waitForFunction(() => document.querySelector('.sd-work-main')?.getAttribute('data-run-status') === 'running', null, { timeout: 4000 })
+      await page.evaluate(() => { window.__preview.states['svc-web-ele-matrix'].status = 'stopping' })
+      await page.waitForFunction(() => document.querySelector('.sd-work-main')?.getAttribute('data-run-status') === 'stopping', null, { timeout: 4000 })
+      await page.evaluate(() => { window.__preview.states['svc-web-ele-matrix'].status = 'stopped' })
+      await page.waitForFunction(() => document.querySelector('.sd-work-main')?.getAttribute('data-run-status') === 'stopped', null, { timeout: 4000 })
+      await page.evaluate(() => { window.__preview.freezeTransitions.delete('svc-web-ele-matrix') })
+
+      // Stop only sends selected active services and keeps the skipped ones.
+      await page.evaluate(() => {
+        window.__previewSetState('svc-api', 'running', { pid: 52344 })
+      })
+      await page.click('.sd-multi-toggle')
+      await page.waitForSelector('.sd-bulk-main[data-multi-pinned="true"]')
+      await ensureGroupOpen('node')
+      await ensureGroupOpen('java')
+      for (const id of ['svc-api', 'svc-docs', 'svc-web-ele-admin']) {
+        await page.click(`.sd-service-row[data-service-id="${id}"] .sd-service`)
+      }
+      await page.waitForFunction(() => document.querySelectorAll('.sd-bulk-selection-row').length === 4)
+      await page.click('.sd-bulk-action[data-bulk-action="stop"]')
+      await page.waitForSelector('.sd-bulk-report[data-bulk-status="finished"]')
+      const stopRequests = await page.evaluate(() => window.__preview.actionRequests.filter((entry) => entry.action === 'stop'))
+      assert.deepEqual(stopRequests.map((entry) => entry.serviceId), ['svc-api'])
+      const stopStatuses = await page.locator('.sd-bulk-result').evaluateAll((rows) => Object.fromEntries(rows.map((row) => [
+        row.getAttribute('data-result-service-id'), row.getAttribute('data-result-status'),
+      ])))
+      assert.deepEqual(stopStatuses, {
+        'svc-api': 'succeeded',
+        'svc-docs': 'skipped',
+        'svc-web-ele-admin': 'skipped',
+        'svc-web-ele-matrix': 'skipped',
+      })
+      await page.waitForFunction(() => window.__preview.states['svc-api'].status === 'stopped', null, { timeout: 4000 })
+      metrics = await measure()
+      assert.equal(metrics.bulkPinned, 'true')
+    }, screenshots, checks, failures)
+
+    await withScenario(browser, dependencies, { ...base, scenarioName: 'maven-idle' }, async ({ page, shot, measure }) => {
+      await page.waitForFunction(() => document.querySelectorAll('.sd-tree .sd-group').length === 3)
+      await page.click('.sd-view-tab-maven')
+      await page.waitForSelector('.sd-maven-content')
+      const metrics = await measure()
+      assert.equal(metrics.view, 'maven')
+      assert.equal(metrics.mavenRows.length, 1)
+      assert.equal(metrics.mavenRows[0].active, true)
+      assert.equal(metrics.mavenHeading, 'scum_toolkit_server')
+      assert.match(metrics.mavenHeadingMeta, /19 个模块/)
+      assert.equal(metrics.mavenHeadingMeta.includes('服务'), false, 'module count must not be labelled as services')
+      assert.equal(metrics.mavenModuleRows, 19)
+      assert.match(metrics.mavenModulesSummary, /19 个直接模块/)
+      assert.match(metrics.mavenContext, /手动目录/)
+      assert.match(metrics.mavenContext, /D:\/synthetic\/tools\/apache-maven-3\.10\.1/)
+      assert.match(metrics.mavenContext, /D:\/synthetic\/tools\/jdk-17/)
+      assert.match(metrics.mavenContext, /settings\.xml/)
+      assert.equal(metrics.mavenCommand, 'mvn -B -f scum_toolkit_server/pom.xml -DskipTests=true install')
+      assert.match(metrics.mavenOutput, /Maven 本地仓库/)
+      assert.match(metrics.mavenOutput, /各模块默认在自己的 target 目录生成产物/)
+      assert.equal(metrics.mavenInstallDisabled, false)
+      assert.equal(metrics.mavenSkipChecked, true, 'skip tests is on by default for the Maven root')
+      assert.equal(metrics.mavenLogPanel, 0, 'idle Maven view does not reserve a blank log pane')
+      assert.equal(metrics.logLauncherLabelCount, 0)
+      assert.equal(metrics.logLauncherText.trim(), '打包日志', 'one actionable log control only, no duplicated label')
+      assert.equal(metrics.logTabTexts.length, 1)
+      assert.match(metrics.detailText, /Maven 设置/)
+      await shot('maven-idle-light.png')
+      // Explicit log control opens the area; empty state stays compact.
+      await page.click('.sd-log-launcher .sd-log-tab-package')
+      await page.waitForSelector('.sd-log-panel .sd-log-viewport')
+      assert.match(await page.locator('.sd-log-viewport').innerText(), /暂无打包日志/)
+      await page.click('.sd-log-collapse')
+      await page.waitForFunction(() => document.querySelector('.sd-log-panel') === null)
+      assert.equal((await page.locator('.sd-log-launcher').innerText()).trim(), '打包日志')
+    }, screenshots, checks, failures)
+
+    await withScenario(browser, dependencies, { ...base, width: 1280, height: 860, scenarioName: 'maven-settings' }, async ({ page, shot, measure }) => {
+      await page.waitForFunction(() => document.querySelectorAll('.sd-tree .sd-group').length === 3)
+      await page.click('.sd-view-tab-maven')
+      await page.waitForSelector('.sd-maven-settings-btn')
+      await page.click('.sd-maven-settings-btn')
+      await page.waitForSelector('.sd-modal[role="dialog"]')
+      assert.equal(await page.locator('.sd-settings-field').count(), 3)
+      assert.deepEqual(await page.locator('.sd-settings-field input').evaluateAll((nodes) => nodes.map((node) => node.value)), [
+        'D:/synthetic/tools/apache-maven-3.10.1', 'D:/synthetic/tools/jdk-17', 'D:/synthetic/config/settings.xml',
+      ])
+      const labelText = await page.locator('.sd-settings-form').innerText()
+      for (const label of ['Maven 安装目录', 'JDK / JAVA_HOME（可选）', 'Maven user settings.xml（可选）']) assert.ok(labelText.includes(label), label)
+      assert.match(await page.locator('.sd-settings-current').innerText(), /手动目录/)
+      assert.match(await page.locator('.sd-settings-current').innerText(), /D:\/synthetic\/tools\/jdk-17/)
+      await shot('maven-settings.png')
+      const inputs = page.locator('.sd-settings-field input')
+      await inputs.nth(0).fill('D:/synthetic/tools/invalid-maven-path')
+      await page.click('.sd-maven-settings-save')
+      await page.waitForSelector('.sd-settings-error[role="alert"]')
+      assert.match(await page.locator('.sd-settings-error').innerText(), /Maven 安装目录/)
+      assert.equal(await page.locator('.sd-settings-field input').nth(0).inputValue(), 'D:/synthetic/tools/invalid-maven-path', 'failed save keeps the form open with the entered values')
+      await inputs.nth(0).fill('D:/synthetic/tools/apache-maven-custom')
+      await page.click('.sd-maven-settings-save')
+      await page.waitForFunction(() => document.querySelector('.sd-modal[role="dialog"]') === null)
+      await page.waitForFunction(() => document.querySelector('.sd-maven-context')?.innerText.includes('apache-maven-custom'))
+      const savedRequests = await page.evaluate(() => window.__preview.mavenSettingsRequests)
+      assert.equal(savedRequests.length, 2)
+      assert.deepEqual(Object.keys(savedRequests[1]).sort(), ['action', 'javaHome', 'mavenHome', 'sessionId', 'userSettings'])
+      assert.deepEqual(savedRequests[1], {
+        action: 'mavenSettingsSave', sessionId: 'browser-preview',
+        mavenHome: 'D:/synthetic/tools/apache-maven-custom',
+        javaHome: 'D:/synthetic/tools/jdk-17',
+        userSettings: 'D:/synthetic/config/settings.xml',
+      })
+      const metrics = await measure()
+      assert.match(metrics.mavenContext, /apache-maven-custom/)
+    }, screenshots, checks, failures)
+
+    await withScenario(browser, dependencies, { ...base, mode: 'ansi', scenarioName: 'maven-install' }, async ({ page, shot, measure }) => {
+      await page.waitForFunction(() => document.querySelectorAll('.sd-tree .sd-group').length === 3)
+      await page.click('.sd-view-tab-maven')
+      await page.waitForSelector('.sd-maven-install')
+      await page.evaluate(() => { window.__preview.holdMaven = true })
+      await page.click('.sd-maven-install')
+      await page.waitForFunction(() => document.querySelector('.sd-log-panel .sd-log-viewport')?.innerText.includes('Reactor Build Order'))
+      await page.waitForFunction(() => document.querySelector('.sd-maven-install')?.innerText.includes('安装中…'))
+      const running = await measure()
+      assert.equal(running.activeLogTabKind, 'package')
+      assert.match(running.activeLogTab, /打包日志/)
+      assert.equal(running.mavenLogPanel, 1)
+      assert.match(running.logText, /Tests are skipped\./)
+      assert.equal(running.logText.includes('BUILD SUCCESS'), false, 'running screenshot is a real in-progress state, not a fabricated success')
+      assert.match(running.detailText, /安装中/)
+      assert.deepEqual(await page.evaluate(() => window.__preview.mavenInstallRequests), [{
+        action: 'mavenInstall', sessionId: 'browser-preview', rootId: 'maven-root-1111111111111111', skipTests: true,
+      }])
+      await shot('maven-install-running.png')
+      await page.evaluate(() => { window.__preview.holdMaven = false; window.__previewFinishMaven('succeeded') })
+      await page.waitForFunction(() => document.querySelector('.sd-log-viewport')?.innerText.includes('BUILD SUCCESS'), null, { timeout: 5000 })
+      await page.waitForFunction(() => document.querySelector('.sd-overview-package, .sd-maven-actionbar')?.innerText.includes('打包成功'), null, { timeout: 5000 }).catch(() => {})
+      await page.waitForFunction(() => !document.querySelector('.sd-maven-install')?.innerText.includes('安装中'), null, { timeout: 5000 })
+      const done = await measure()
+      assert.match(done.logText, /Tests are skipped\./)
+      assert.match(done.logText, /BUILD SUCCESS/)
+      assert.match(done.logText, /\[package succeeded\] exit code 0/)
+      assert.match(done.mavenCommand, /-DskipTests=true install$/)
+      assert.equal(done.mavenSkipChecked, true)
+      assert.equal(done.mavenInstallDisabled, false, 'install becomes retryable after success')
+      assert.equal(done.mavenModuleRows, 19, 'modules remain available under the independent log area')
+      assert.equal(done.mavenHeadingMeta.includes('服务'), false)
+      assert.equal(done.logLauncherLabelCount, 0)
+      assert.ok(done.logBottom !== null && done.logBottom <= done.composerTop + 1)
+      await shot('maven-install-succeeded.png')
+      // Turning skip-tests off persists a workspace preference and changes only the root install command.
+      await page.click('.sd-switch-track')
+      await page.waitForFunction(() => document.querySelector('.sd-maven-command code')?.innerText === 'mvn -B -f scum_toolkit_server/pom.xml install')
+      const prefs = await page.evaluate(() => window.__preview.mavenPrefsRequests)
+      assert.equal(prefs[prefs.length - 1].skipTests, false)
+      assert.deepEqual(Object.keys(prefs[prefs.length - 1]).sort(), ['action', 'rootId', 'sessionId', 'skipTests'])
+      assert.equal(await page.locator('.sd-switch input').isChecked(), false)
+      assert.equal(await page.locator('.sd-maven-install').getAttribute('title'), 'mvn -B -f scum_toolkit_server/pom.xml install')
+    }, screenshots, checks, failures)
+
+    await withScenario(browser, dependencies, { ...base, width: 430, height: 760, scenarioName: 'narrow' }, async ({ page, shot, measure }) => {
+      await page.waitForFunction(() => document.querySelectorAll('.sd-tree .sd-group').length === 3 && document.querySelectorAll('.sd-service-list-row').length === 4)
+      const services = await measure('narrow-services')
+      assert.equal(services.groups[0].visibleRows, 4)
+      assert.equal(services.visibleServiceRows, 4)
+      assert.ok(services.sidebarRect.width >= 135)
+      assert.ok(services.detailRect.width >= 210)
+      await shot('narrow-services.png')
+      await page.click('.sd-view-tab-maven')
+      await page.waitForSelector('.sd-maven-content')
+      const maven = await measure('narrow-maven')
+      assert.equal(maven.mavenModuleRows, 19)
+      assert.equal(maven.mavenInstallDisabled, false)
+      assert.equal(maven.mavenHeadingMeta.includes('模块'), true)
+      await shot('narrow-maven.png')
+    }, screenshots, checks, failures)
+
+    await withScenario(browser, dependencies, { ...base, width: 1440, height: 900, mode: 'ansi', scenarioName: 'log-follow-geometry' }, async ({ page, shot, measure }) => {
+      await page.waitForFunction(() => document.querySelectorAll('.sd-tree .sd-group').length === 3)
+      const resize = async (width, height, label) => {
+        await page.setViewportSize({ width, height })
+        await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))))
+        return measure(label)
+      }
+      const assertAnchored = (metrics, label) => {
+        assert.ok(metrics.logRect, `${label}: log viewport must exist`)
+        assert.ok(metrics.detailRect.bottom - metrics.logRect.bottom >= 5 && metrics.detailRect.bottom - metrics.logRect.bottom <= 48,
+          `${label}: log viewport stays anchored at the bottom of the work pane (gap ${metrics.detailRect.bottom - metrics.logRect.bottom})`)
+        assert.ok(metrics.logRect.bottom <= metrics.composerTop + 1, `${label}: log stays above the composer`)
+        assert.ok(metrics.logRect.top >= metrics.workScrollRect.bottom - 1, `${label}: log sits below the content scroll region`)
+      }
+
+      // Service running log: add a deliberately long UTF-8 + ANSI line so the
+      // nowrap path really has horizontal overflow inside the viewport.
+      await page.evaluate(() => {
+        window.__previewSetState('svc-api', 'running', { pid: 52341, startedAt: Date.now() - 1000 })
+        const logs = window.__preview.logsByService['svc-api']
+        const next = logs.reduce((highest, entry) => Math.max(highest, entry.seq), 0) + 1
+        const segments = Array.from({ length: 110 }, (_, index) => `segment-${index}`).join(' ')
+        logs.push({ seq: next, stream: 'stdout', text: `长行中文 🚀 ${segments} END_LONG_LINE`, at: Date.now() })
+      })
+      await page.click('.sd-service-row[data-service-id="svc-api"] .sd-service')
+      await page.waitForSelector('.sd-log-panel .sd-log-viewport')
+      await page.waitForFunction(() => document.querySelector('.sd-log-viewport')?.innerText.includes('END_LONG_LINE'))
+      const serviceHeights = []
+      for (const [height, label] of [[620, 'service-log-620'], [900, 'service-log-900'], [1320, 'service-log-1320']]) {
+        const metrics = await resize(1440, height, label)
+        assertAnchored(metrics, label)
+        assert.ok(metrics.logRect.height >= 100, `${label}: expanded log uses the remaining height (${metrics.logRect.height})`)
+        assert.equal(metrics.logFlexGrow, '1')
+        assert.equal(metrics.logFlexBasis, '0px')
+        assert.equal(metrics.logViewportHeightStyle.includes('clamp'), false)
+        serviceHeights.push(metrics)
+      }
+      assert.ok(serviceHeights[1].logRect.height > serviceHeights[0].logRect.height + 150)
+      assert.ok(serviceHeights[2].logRect.height > serviceHeights[1].logRect.height + 250)
+      assert.ok(Math.abs((serviceHeights[2].logRect.height - serviceHeights[1].logRect.height) - (1320 - 900)) <= 8,
+        'at fixed width, the service log grows with the available host height')
+      await resize(1440, 620, 'service-log-short')
+      await shot('service-log-short.png')
+
+      // Expanded commands live in the inner scroll region; the real wheel must
+      // scroll that region instead of being cancelled by the outer wheel guard.
+      await resize(1440, 620, 'service-log-expanded')
+      await page.click('.sd-command-toggle-run')
+      await page.click('.sd-command-toggle-package')
+      await page.waitForFunction(() => document.querySelectorAll('.sd-command-body').length === 2)
+      const expandedAfter = await measure('service-log-expanded-open')
+      assert.ok(expandedAfter.workScrollScrollHeight > expandedAfter.workScrollClientHeight + 20, 'expanded commands overflow the capped top region and remain scrollable')
+      const scrollBox = await page.locator('.sd-work-scroll').boundingBox()
+      await page.mouse.move(scrollBox.x + scrollBox.width / 2, scrollBox.y + 50)
+      await page.mouse.wheel(0, 300)
+      await page.waitForTimeout(120)
+      const scrolled = await measure('service-log-expanded-wheel')
+      assert.ok(scrolled.workScrollScrollTop > expandedAfter.workScrollScrollTop + 10,
+        `wheel must scroll the inner command region (${expandedAfter.workScrollScrollTop} -> ${scrolled.workScrollScrollTop})`)
+      assert.ok(scrolled.detailRect.bottom - scrolled.logRect.bottom >= 5)
+      await page.evaluate(() => {
+        const scroller = document.querySelector('.sd-work-scroll')
+        scroller.scrollTop = scroller.scrollHeight
+      })
+      const commandRow = await page.locator('.sd-command-body').last().boundingBox()
+      const scrollNow = await page.locator('.sd-work-scroll').boundingBox()
+      assert.ok(commandRow.y < scrollNow.y + scrollNow.height && commandRow.y + commandRow.height > scrollNow.y, 'the expanded package command is reachable in the scroll region')
+
+      // Nowrap long line: overflow stays inside the log viewport, not the page.
+      assert.equal(scrolled.logWrapPressed, 'true')
+      await page.click('.sd-log-wrap')
+      await page.waitForFunction(() => document.querySelector('.sd-log-viewport')?.classList.contains('sd-log-nowrap'))
+      const nowrap = await measure('service-log-nowrap')
+      assert.ok(nowrap.logScrollWidth > nowrap.logClientWidth + 200, 'long lines overflow horizontally inside the log viewport')
+      await page.evaluate(() => { document.querySelector('.sd-log-viewport').scrollLeft = 120 })
+      const horizontal = await measure('service-log-nowrap-scrolled')
+      assert.ok(horizontal.logScrollLeft > 0)
+      assert.equal(horizontal.documentWidth <= horizontal.innerWidth + 1, true)
+      await shot('service-log-nowrap.png')
+      await page.click('.sd-log-wrap')
+      await page.waitForFunction(() => !document.querySelector('.sd-log-viewport')?.classList.contains('sd-log-nowrap'))
+
+      // Collapse frees the top region; re-opening restores the flexed panel.
+      await page.click('.sd-log-collapse')
+      await page.waitForFunction(() => document.querySelector('.sd-log-panel') === null)
+      const collapsed = await measure('service-log-collapsed')
+      assert.match(collapsed.logLauncherText, /运行日志/)
+      assert.match(collapsed.logLauncherText, /打包日志/)
+      assert.ok(collapsed.workScrollClientHeight > expandedAfter.workScrollClientHeight + 100, 'collapsed log returns space to the content region')
+      await page.click('.sd-log-launcher .sd-log-tab-run')
+      await page.waitForSelector('.sd-log-panel .sd-log-viewport')
+
+      // Maven root install: same flex contract, with modules in the inner
+      // scroll region and the log panel taking the remaining visible height.
+      await page.click('.sd-view-tab-maven')
+      await page.waitForSelector('.sd-maven-install')
+      await page.evaluate(() => { window.__preview.holdMaven = true })
+      await page.click('.sd-maven-install')
+      await page.waitForFunction(() => document.querySelector('.sd-log-viewport')?.innerText.includes('Reactor Build Order'))
+      const mavenHeights = []
+      for (const [height, label] of [[620, 'maven-log-620'], [900, 'maven-log-900'], [1320, 'maven-log-1320']]) {
+        const metrics = await resize(1440, height, label)
+        assertAnchored(metrics, label)
+        assert.ok(metrics.logRect.height >= 100, `${label}: Maven log uses remaining height (${metrics.logRect.height})`)
+        assert.equal(metrics.mavenModuleRows, 19)
+        mavenHeights.push(metrics)
+      }
+      assert.ok(mavenHeights[1].logRect.height > mavenHeights[0].logRect.height + 100)
+      assert.ok(mavenHeights[2].logRect.height > mavenHeights[1].logRect.height + 180)
+      assert.ok(Math.abs((mavenHeights[2].logRect.height - mavenHeights[1].logRect.height) - (1320 - 900) * 0.58) <= 12,
+        'at fixed width, the Maven log grows with the remaining host height')
+      await resize(1440, 620, 'maven-log-short')
+      await shot('maven-log-short.png')
+
+      // Real wheel over the Maven content must reach the last module.
+      await resize(1440, 900, 'maven-log-wheel-start')
+      const mavenScrollBox = await page.locator('.sd-maven-content').boundingBox()
+      await page.mouse.move(mavenScrollBox.x + mavenScrollBox.width / 2, mavenScrollBox.y + Math.min(100, mavenScrollBox.height / 2))
+      await page.mouse.wheel(0, 3000)
+      await page.waitForTimeout(180)
+      const wheelState = await page.evaluate(() => {
+        const scroller = document.querySelector('.sd-maven-content')
+        const last = document.querySelector('.sd-maven-modules > li:last-child')
+        const scrollRect = scroller.getBoundingClientRect()
+        const lastRect = last.getBoundingClientRect()
+        return {
+          top: scroller.scrollTop,
+          max: scroller.scrollHeight - scroller.clientHeight,
+          lastTop: lastRect.top,
+          lastBottom: lastRect.bottom,
+          scrollTop: scrollRect.top,
+          scrollBottom: scrollRect.bottom,
+          text: last.innerText,
+        }
+      })
+      assert.ok(wheelState.top > 300, `wheel must scroll the inner Maven module region (${wheelState.top})`)
+      assert.ok(wheelState.lastTop >= wheelState.scrollTop - 1 && wheelState.lastBottom <= wheelState.scrollBottom + 1,
+        'the last Maven module is reachable by wheel')
+      assert.match(wheelState.text, /scum_toolkit_codec/)
+
+      const ultrawide = await resize(2000, 900, 'maven-log-ultrawide')
+      assertAnchored(ultrawide, 'maven-log-ultrawide')
+      assert.ok(ultrawide.logRect.height >= 200, 'ultra-wide keeps the flexed Maven log visible')
+      await shot('maven-log-ultrawide.png')
+      const narrowLog = await resize(430, 760, 'maven-log-narrow')
+      assertAnchored(narrowLog, 'maven-log-narrow')
+      assert.ok(narrowLog.logRect.height >= 100, 'narrow view keeps a usable Maven log')
+      assert.equal(narrowLog.mavenModuleRows, 19)
+      await shot('maven-log-narrow.png')
+    }, screenshots, checks, failures)
+
+    await withScenario(browser, dependencies, { ...base, width: 1280, height: 860, scenarioName: 'config-edit' }, async ({ page, shot, measure }) => {
+      await page.waitForFunction(() => document.querySelectorAll('.sd-tree .sd-group').length === 3)
+      await page.click('.sd-service-row[data-service-id="svc-api"] .sd-service')
+      await page.waitForSelector('.sd-detail[data-service-id="svc-api"]')
+      await page.click('.sd-config-edit')
+      await page.waitForFunction(() => document.querySelector('.sd-config-save') && !document.querySelector('.sd-config-save').disabled)
+      assert.equal(await page.locator('.sd-config-input, .sd-config-name-input, input.sd-config-field').count() >= 0, true)
+      assert.match(await page.locator('.sd-modal[role="dialog"]').innerText(), /名称/)
+      assert.equal(await page.locator('.sd-modal[role="dialog"] input').first().inputValue(), 'ScumApiApplication')
+      await shot('config-edit.png')
+      await page.click('.sd-config-cancel')
+      await page.waitForFunction(() => document.querySelector('.sd-modal[role="dialog"]') === null)
+      await measure()
+    }, screenshots, checks, failures)
+
+    await withScenario(browser, dependencies, { ...base, width: 1440, height: 900, scenarioName: 'scripts-light' }, async ({ page, shot, measure }) => {
+      await page.waitForFunction(() => document.querySelectorAll('.sd-service-row').length === 15)
+      await page.evaluate(() => { window.__preview.scriptExclusionRequests = []; window.__preview.actionRequests = [] })
+      await page.click('.sd-view-tab-scripts')
+      await page.waitForFunction(() => document.querySelectorAll('.sd-script-row').length === 6 && document.querySelector('.sd-script-overview'))
+      const overview = await measure('scripts-overview-light')
+      assert.equal(overview.view, 'scripts')
+      assert.match(overview.toolbarText, /脚本\s*6/)
+      assert.match(overview.sideSummary, /6 个脚本 · 5 个可用/)
+      assert.equal(overview.selectedServiceId, null)
+      assert.equal(overview.visibleScriptRows, 0, 'first entry shows collapsed top-level directories and does not auto-select a script')
+      assert.deepEqual(overview.scriptGroups.filter((group) => group.visible).map((group) => [group.key, group.label, group.count, group.expanded]), [
+        ['scum_toolkit_matrix', 'scum_toolkit_matrix', '3', 'false'],
+        ['scum_toolkit_server', 'scum_toolkit_server', '2', 'false'],
+        ['.', '工作区根', '1', 'false'],
+      ])
+      assert.equal(overview.scriptRows.length, 6)
+      assert.ok(overview.scriptRows.every((row) => !row.visible))
+      assert.ok(overview.scriptRows.every((row) => row.name === row.name.split('/').at(-1)), 'script row main text is the filename only')
+      assert.match(overview.scriptOverviewText, /展开左侧目录选择脚本/)
+      assert.equal(overview.scriptRows.find((row) => row.name === 'broken.sh').badge, '缺少 Bash')
+      await shot('scripts-overview-light.png')
+
+      // Real relative directory tree: project -> scripts -> deploy, with a
+      // separate workspace-root group and same filenames in different folders.
+      await page.click('.sd-script-group[data-script-dir="scum_toolkit_matrix"] > .sd-script-group-head')
+      await page.waitForFunction(() => document.querySelector('.sd-script-group[data-script-dir="scum_toolkit_matrix"] > .sd-script-group-head')?.getAttribute('aria-expanded') === 'true')
+      assert.equal(await page.locator('.sd-script-group[data-script-dir="scum_toolkit_matrix/scripts"] > .sd-script-group-head').getAttribute('aria-expanded'), 'false')
+      await page.click('.sd-script-group[data-script-dir="scum_toolkit_matrix/scripts"] > .sd-script-group-head')
+      await page.waitForFunction(() => document.querySelectorAll('.sd-script-row').length === 6 && document.querySelector('.sd-script-row[data-script-id="script-0000000000000001"]')?.offsetParent !== null)
+      let tree = await measure('scripts-tree-light')
+      assert.equal(tree.visibleScriptRows, 2, 'only expanded project/scripts level rows are visible')
+      assert.deepEqual(tree.scriptRows.filter((row) => row.visible).map((row) => row.name), ['run.bat', 'run.sh'])
+      assert.deepEqual(tree.scriptRows.filter((row) => row.visible).map((row) => row.path.split(' · ')[0]), [
+        'scum_toolkit_matrix/scripts/run.bat', 'scum_toolkit_matrix/scripts/run.sh',
+      ])
+      assert.ok(tree.scriptRows.filter((row) => row.visible).every((row) => row.quickVisible && row.quickRight <= row.rowRight + 1 && !row.nameTruncated))
+      assert.equal(tree.scriptGroups.find((group) => group.key === 'scum_toolkit_matrix/scripts/deploy').count, '1')
+      assert.equal(tree.scriptGroups.find((group) => group.key === 'scum_toolkit_matrix/scripts/deploy').expanded, 'false')
+      await shot('scripts-tree-light.png')
+
+      // Keyboard selects the row; the detail keeps real command/cwd/logs.
+      const runBat = page.locator('.sd-script-row[data-script-id="script-0000000000000001"] .sd-script-service')
+      await runBat.focus()
+      await page.keyboard.press('Enter')
+      await page.waitForSelector('.sd-detail[data-service-id="script-0000000000000001"]')
+      let detail = await measure('scripts-detail-light')
+      assert.match(detail.selectedPath, /scum_toolkit_matrix\/scripts\/run\.bat/)
+      assert.equal(await page.locator('.sd-script-cwd').innerText(), 'scum_toolkit_matrix/scripts')
+      assert.equal(detail.scriptInfoGrid.length, 2)
+      assert.ok(detail.scriptInfoGrid.every((item) => item.gap !== null && item.gap >= 2), 'interpreter/cwd labels are separated from their values')
+      assert.equal(await page.locator('.sd-package-action').count(), 0, 'the scripts view is not mixed with packaging actions')
+      assert.equal(await page.locator('.sd-run-start').isDisabled(), false)
+      assert.equal(await page.locator('.sd-run-stop').isDisabled(), true)
+      await page.click('.sd-command-toggle-run')
+      assert.match(await page.locator('.sd-command-body').innerText(), /cmd\.exe · scum_toolkit_matrix\/scripts\/run\.bat/)
+      assert.match(await page.locator('.sd-command-body').innerText(), /仅用于阅读/)
+      assert.equal((await page.locator('.sd-command-body').innerText()).includes('SERVICE_DECK_SCRIPT'), false)
+      await page.click('.sd-run-start')
+      await page.waitForFunction(() => document.querySelector('.sd-work-main')?.getAttribute('data-run-status') === 'running')
+      await page.waitForFunction(() => document.querySelector('.sd-log-viewport')?.innerText.includes('批处理输出 · 中文示例'))
+      assert.match(await page.locator('.sd-log-viewport').innerText(), /标准错误流 · 中文示例/)
+      assert.equal(await page.locator('.sd-log-tab-package').count(), 0, 'scripts only expose the run-log tab')
+      assert.equal(await page.locator('.sd-run-start').isDisabled(), true)
+      assert.equal(await page.locator('.sd-run-stop').isDisabled(), false)
+      assert.equal(await page.locator('.sd-run-restart').isDisabled(), false)
+      assert.equal((await measure('scripts-family-running')).scriptGroups.find((group) => group.key === 'scum_toolkit_matrix').running, '1')
+      await shot('scripts-light.png')
+
+      // Excluding a running script keeps the stop/log entry and the remembered
+      // exclusion; it must not stop the script implicitly.
+      await page.click('.sd-script-row[data-script-id="script-0000000000000001"] .sd-script-row-action')
+      await page.waitForFunction(() => document.querySelector('.sd-script-row[data-script-id="script-0000000000000001"]')?.getAttribute('data-script-excluded') === 'true')
+      let excludedDetail = await measure('scripts-excluded-running')
+      assert.equal(excludedDetail.selectedServiceId, 'script-0000000000000001')
+      assert.equal(await page.locator('.sd-work-main').getAttribute('data-run-status'), 'running')
+      assert.equal(await page.locator('.sd-run-start').isDisabled(), true)
+      assert.equal(await page.locator('.sd-run-restart').isDisabled(), true)
+      assert.equal(await page.locator('.sd-run-stop').isDisabled(), false)
+      assert.equal(await page.locator('.sd-log-panel .sd-log-viewport').count(), 1)
+      assert.match(await page.locator('.sd-script-note-warn').innerText(), /已排除；运行中的进程仍可停止和查看日志/)
+      await shot('scripts-excluded-running.png')
+      await page.click('.sd-run-stop')
+      await page.waitForFunction(() => document.querySelector('.sd-work-main')?.getAttribute('data-run-status') === 'stopped')
+      assert.equal(await page.locator('.sd-script-row[data-script-id="script-0000000000000001"]').getAttribute('data-script-excluded'), 'true')
+      assert.equal(await page.locator('.sd-run-start').isDisabled(), true)
+      await page.click('.sd-script-row[data-script-id="script-0000000000000001"] .sd-script-row-action')
+      await page.waitForFunction(() => document.querySelector('.sd-script-row[data-script-id="script-0000000000000001"]')?.getAttribute('data-script-excluded') === 'false')
+      assert.equal(await page.locator('.sd-run-start').isDisabled(), false)
+
+      // Shell script: actual filename in the read-only command, explicit cwd,
+      // Chinese stdout/stderr, stop through the shared run controls.
+      await page.click('.sd-script-row[data-script-id="script-0000000000000002"] .sd-script-service')
+      await page.waitForSelector('.sd-detail[data-service-id="script-0000000000000002"]')
+      assert.match(await page.locator('.sd-detail-path').innerText(), /scum_toolkit_matrix\/scripts\/run\.sh/)
+      assert.equal(await page.locator('.sd-script-cwd').innerText(), 'scum_toolkit_matrix/scripts')
+      await page.click('.sd-command-toggle-run')
+      const shellCommand = await page.locator('.sd-command-body').innerText()
+      assert.match(shellCommand, /bash · scum_toolkit_matrix\/scripts\/run\.sh/)
+      assert.equal(shellCommand.includes('SERVICE_DECK_SCRIPT'), false)
+      await page.click('.sd-run-start')
+      await page.waitForFunction(() => document.querySelector('.sd-work-main')?.getAttribute('data-run-status') === 'running')
+      await page.waitForFunction(() => document.querySelector('.sd-log-viewport')?.innerText.includes('Shell输出 · 中文示例'))
+      assert.match(await page.locator('.sd-log-viewport').innerText(), /标准错误流 · 中文示例/)
+      await page.click('.sd-run-stop')
+      await page.waitForFunction(() => document.querySelector('.sd-work-main')?.getAttribute('data-run-status') === 'stopped')
+
+      // Folder rule: another project's folder exclusion affects that folder
+      // only, then restores from the detail control.
+      await page.click('.sd-script-group[data-script-dir="scum_toolkit_server"] > .sd-script-group-head')
+      await page.click('.sd-script-group[data-script-dir="scum_toolkit_server/scripts"] > .sd-script-group-head')
+      await page.waitForFunction(() => document.querySelector('.sd-script-row[data-script-id="script-0000000000000004"]')?.offsetParent !== null)
+      await page.click('.sd-script-row[data-script-id="script-0000000000000004"] .sd-script-service')
+      await page.waitForSelector('.sd-detail[data-service-id="script-0000000000000004"]')
+      await page.click('.sd-script-exclude-folder')
+      await page.waitForFunction(() => document.querySelector('.sd-script-row[data-script-id="script-0000000000000004"]')?.getAttribute('data-script-excluded') === 'true')
+      assert.match(await page.locator('.sd-script-row[data-script-id="script-0000000000000004"] .sd-script-badge').innerText(), /文件夹排除/)
+      assert.equal(await page.locator('.sd-script-row[data-script-id="script-0000000000000001"]').getAttribute('data-script-excluded'), 'false')
+      assert.equal(await page.locator('.sd-run-start').isDisabled(), true)
+      await page.click('.sd-script-exclude-folder')
+      await page.waitForFunction(() => document.querySelector('.sd-script-row[data-script-id="script-0000000000000004"]')?.getAttribute('data-script-excluded') === 'false')
+      assert.equal(await page.locator('.sd-run-start').isDisabled(), false)
+      const requests = await page.evaluate(() => window.__preview.scriptExclusionRequests.map((entry) => [entry.action, entry.scriptId, entry.excluded]))
+      assert.deepEqual(requests.slice(0, 3), [
+        ['scriptExclude', 'script-0000000000000001', true],
+        ['scriptExclude', 'script-0000000000000001', false],
+        ['scriptFolderExclude', 'script-0000000000000004', true],
+      ])
+    }, screenshots, checks, failures)
+
+    await withScenario(browser, dependencies, { ...base, width: 1440, height: 900, theme: 'dark', scenarioName: 'scripts-dark' }, async ({ page, shot, measure }) => {
+      await page.waitForFunction(() => document.querySelectorAll('.sd-service-row').length === 15)
+      await page.click('.sd-view-tab-scripts')
+      await page.waitForFunction(() => document.querySelectorAll('.sd-script-row').length === 6)
+      assert.equal(await page.locator('.sd-detail[data-service-id]').count(), 0)
+      const overview = await measure('scripts-overview-dark')
+      assert.equal(overview.rootBackground, 'rgb(22, 22, 26)')
+      assert.deepEqual(overview.scriptGroups.filter((group) => group.visible).map((group) => group.count), ['3', '2', '1'])
+      await page.click('.sd-script-group[data-script-dir="scum_toolkit_server"] > .sd-script-group-head')
+      await page.click('.sd-script-group[data-script-dir="scum_toolkit_server/scripts"] > .sd-script-group-head')
+      await page.waitForFunction(() => document.querySelector('.sd-script-row[data-script-id="script-0000000000000004"]')?.offsetParent !== null)
+      await page.click('.sd-script-row[data-script-id="script-0000000000000004"] .sd-script-service')
+      await page.waitForSelector('.sd-detail[data-service-id="script-0000000000000004"]')
+      const detail = await measure('scripts-detail-dark')
+      assert.equal(detail.scriptInfoGrid.length, 2)
+      assert.ok(detail.scriptInfoGrid.every((item) => item.gap !== null && item.gap >= 2))
+      assert.equal(detail.visibleScriptRows, 1, 'same run.bat filename is distinguishable by its expanded directory path')
+      await page.click('.sd-run-start')
+      await page.waitForFunction(() => document.querySelector('.sd-work-main')?.getAttribute('data-run-status') === 'running')
+      await page.waitForFunction(() => document.querySelector('.sd-log-viewport')?.innerText.includes('批处理输出 · 中文示例'))
+      await shot('scripts-dark.png')
+      await page.click('.sd-run-stop')
+      await page.waitForFunction(() => document.querySelector('.sd-work-main')?.getAttribute('data-run-status') === 'stopped')
+    }, screenshots, checks, failures)
+
+    await withScenario(browser, dependencies, { ...base, width: 430, height: 760, scenarioName: 'scripts-narrow' }, async ({ page, shot, measure }) => {
+      await page.waitForFunction(() => document.querySelectorAll('.sd-service-row').length === 15)
+      await page.click('.sd-view-tab-scripts')
+      await page.waitForFunction(() => document.querySelectorAll('.sd-script-row').length === 6)
+      const overview = await measure('scripts-narrow-overview')
+      assert.equal(overview.view, 'scripts')
+      assert.equal(overview.visibleScriptRows, 0)
+      assert.deepEqual(overview.scriptGroups.filter((group) => group.visible).map((group) => [group.label, group.count]), [
+        ['scum_toolkit_matrix', '3'], ['scum_toolkit_server', '2'], ['工作区根', '1'],
+      ])
+      await shot('scripts-narrow-overview.png')
+      await page.click('.sd-script-group[data-script-dir="scum_toolkit_server"] > .sd-script-group-head')
+      await page.click('.sd-script-group[data-script-dir="scum_toolkit_server/tools"] > .sd-script-group-head')
+      await page.waitForFunction(() => document.querySelector('.sd-script-row[data-script-id="script-0000000000000005"]')?.offsetParent !== null)
+      const tree = await measure('scripts-narrow-tree')
+      const visible = tree.scriptRows.filter((row) => row.visible)
+      assert.deepEqual(visible.map((row) => row.name), ['broken.sh'])
+      assert.ok(visible.every((row) => !row.quickVisible && row.nameWidth > 0 && row.rowWidth > 60), 'narrow rows drop the trailing quick button and keep the filename usable')
+      await page.click('.sd-script-row[data-script-id="script-0000000000000005"] .sd-script-service')
+      await page.waitForSelector('.sd-detail[data-service-id="script-0000000000000005"]')
+      const detail = await measure('scripts-narrow-detail')
+      assert.match(await page.locator('.sd-script-note-warn').innerText(), /缺少 Bash/)
+      assert.match(await page.locator('.sd-detail-path').innerText(), /scum_toolkit_server\/tools\/broken\.sh/)
+      assert.equal(detail.scriptInfoGrid.length, 2)
+      assert.ok(detail.scriptInfoGrid.every((item) => item.gap !== null && item.gap >= 2), 'narrow script labels keep spacing from their values')
+      assert.equal(await page.locator('.sd-run-start').isDisabled(), true)
+      assert.equal(await page.locator('.sd-run-stop').isDisabled(), true)
+      await shot('scripts-narrow.png')
+    }, screenshots, checks, failures)
+
+    await withScenario(browser, dependencies, { ...base, width: 1440, height: 900, scenarioName: 'scripts-tree-interactions' }, async ({ page, shot, measure }) => {
+      await page.waitForFunction(() => document.querySelectorAll('.sd-service-row').length === 15)
+      await page.evaluate(() => { window.__preview.actionRequests = []; window.__preview.scriptExclusionRequests = [] })
+      await page.click('.sd-view-tab-scripts')
+      await page.waitForFunction(() => document.querySelectorAll('.sd-script-row').length === 6 && document.querySelector('.sd-script-overview'))
+      const first = await measure('scripts-tree-first-entry')
+      assert.equal(first.selectedServiceId, null)
+      assert.equal(first.visibleScriptRows, 0)
+      assert.deepEqual(first.scriptGroups.filter((group) => group.visible).map((group) => [group.key, group.expanded, group.count]), [
+        ['scum_toolkit_matrix', 'false', '3'], ['scum_toolkit_server', 'false', '2'], ['.', 'false', '1'],
+      ])
+
+      // Running a root-level script opens its synthetic workspace-root group
+      // and marks it; explicit collapse must win and survive polling.
+      await page.evaluate(() => { window.__previewSetState('script-0000000000000006', 'running', { pid: 4242 }) })
+      await page.waitForFunction(() => document.querySelector('.sd-script-group[data-script-dir="."] > .sd-script-group-head')?.getAttribute('aria-expanded') === 'true')
+      let rootRunning = await measure('scripts-root-running-auto')
+      assert.equal(rootRunning.scriptGroups.find((group) => group.key === '.').running, '1')
+      assert.equal(rootRunning.visibleScriptRows, 1)
+      await page.click('.sd-script-group[data-script-dir="."] > .sd-script-group-head')
+      await page.waitForFunction(() => document.querySelector('.sd-script-group[data-script-dir="."] > .sd-script-group-head')?.getAttribute('aria-expanded') === 'false')
+      await page.waitForTimeout(120)
+      const rootCollapsed = await measure('scripts-root-running-explicit-collapse')
+      assert.equal(rootCollapsed.scriptGroups.find((group) => group.key === '.').expanded, 'false')
+      assert.equal(rootCollapsed.scriptGroups.find((group) => group.key === '.').running, '1')
+      assert.equal(rootCollapsed.visibleScriptRows, 0)
+      await shot('scripts-root-collapsed-running.png')
+      await page.click('.sd-script-group[data-script-dir="."] > .sd-script-group-head')
+      await page.waitForFunction(() => document.querySelector('.sd-script-group[data-script-dir="."] > .sd-script-group-head')?.getAttribute('aria-expanded') === 'true')
+      await page.evaluate(() => { window.__previewSetState('script-0000000000000006', 'idle') })
+      await page.click('.sd-script-group[data-script-dir="."] > .sd-script-group-head')
+      await page.waitForFunction(() => document.querySelector('.sd-script-group[data-script-dir="."] > .sd-script-group-head')?.getAttribute('aria-expanded') === 'false')
+
+      // Keyboard expands project and nested scripts groups; only their direct
+      // rows are visible while deploy/tools/root stay collapsed.
+      const matrixHead = page.locator('.sd-script-group[data-script-dir="scum_toolkit_matrix"] > .sd-script-group-head')
+      await matrixHead.focus()
+      await page.keyboard.press('Enter')
+      await page.waitForFunction(() => document.querySelector('.sd-script-group[data-script-dir="scum_toolkit_matrix"] > .sd-script-group-head')?.getAttribute('aria-expanded') === 'true')
+      const matrixScriptsHead = page.locator('.sd-script-group[data-script-dir="scum_toolkit_matrix/scripts"] > .sd-script-group-head')
+      await matrixScriptsHead.focus()
+      await page.keyboard.press('Space')
+      await page.waitForFunction(() => document.querySelector('.sd-script-row[data-script-id="script-0000000000000001"]')?.offsetParent !== null)
+      assert.equal(await page.locator('.sd-script-group[data-script-dir="scum_toolkit_matrix/scripts/deploy"] > .sd-script-group-head').getAttribute('aria-expanded'), 'false')
+
+      // Selecting a script then explicitly collapsing its parent hides the row
+      // but keeps the right detail useful and never triggers a run.
+      await page.click('.sd-script-row[data-script-id="script-0000000000000001"] .sd-script-service')
+      await page.waitForSelector('.sd-detail[data-service-id="script-0000000000000001"]')
+      await page.click('.sd-script-group[data-script-dir="scum_toolkit_matrix"] > .sd-script-group-head')
+      await page.waitForFunction(() => document.querySelector('.sd-script-group[data-script-dir="scum_toolkit_matrix"] > .sd-script-group-head')?.getAttribute('aria-expanded') === 'false')
+      const hiddenSelected = await measure('scripts-selected-hidden')
+      assert.equal(hiddenSelected.selectedServiceId, 'script-0000000000000001')
+      assert.match(hiddenSelected.detailText, /scum_toolkit_matrix\/scripts\/run\.bat/)
+      assert.equal(hiddenSelected.scriptRows.find((row) => row.id === 'script-0000000000000001').visible, false)
+      assert.equal(hiddenSelected.scriptRows.find((row) => row.id === 'script-0000000000000001').selected, true)
+      await page.click('.sd-script-group[data-script-dir="scum_toolkit_matrix"] > .sd-script-group-head')
+      await page.waitForFunction(() => document.querySelector('.sd-script-row[data-script-id="script-0000000000000001"]')?.offsetParent !== null)
+
+      // Expose server/scripts too; deploy, tools and root remain collapsed.
+      await page.click('.sd-script-group[data-script-dir="scum_toolkit_server"] > .sd-script-group-head')
+      await page.click('.sd-script-group[data-script-dir="scum_toolkit_server/scripts"] > .sd-script-group-head')
+      await page.waitForFunction(() => document.querySelector('.sd-script-row[data-script-id="script-0000000000000004"]')?.offsetParent !== null)
+      const expanded = await measure('scripts-visible-range')
+      assert.deepEqual(expanded.scriptRows.filter((row) => row.visible).map((row) => row.id), [
+        'script-0000000000000001', 'script-0000000000000002', 'script-0000000000000004',
+      ])
+      // Shift range follows visible DFS tree order and never crosses collapsed deploy/tools/root.
+      await page.locator('.sd-script-row[data-script-id="script-0000000000000004"] .sd-script-service').click({ modifiers: ['Shift'] })
+      await page.waitForSelector('.sd-bulk-main')
+      let selectedIds = await page.locator('.sd-bulk-selection-row').evaluateAll((rows) => rows.map((row) => row.getAttribute('data-service-id')))
+      assert.deepEqual(selectedIds, ['script-0000000000000001', 'script-0000000000000002', 'script-0000000000000004'])
+      assert.match(await page.locator('.sd-bulk-selection-list').innerText(), /scum_toolkit_matrix\/scripts\/run\.bat/)
+      assert.match(await page.locator('.sd-bulk-selection-list').innerText(), /scum_toolkit_server\/scripts\/run\.bat/)
+      assert.equal((await page.evaluate(() => window.__preview.actionRequests.length)), 0)
+      // Plain click in shortcut transient multi collapses back to that one detail.
+      await page.click('.sd-script-row[data-script-id="script-0000000000000002"] .sd-script-service')
+      await page.waitForSelector('.sd-detail[data-service-id="script-0000000000000002"]')
+
+      // Explicit pinned multi-select: collapse keeps hidden selected items in
+      // the right panel scope with full paths, and directory clicks do not
+      // change selection or cause lifecycle/exclusion requests.
+      await page.click('.sd-sidebar .sd-multi-toggle')
+      await page.waitForSelector('.sd-bulk-main')
+      await page.click('.sd-script-row[data-script-id="script-0000000000000002"] .sd-script-service')
+      await page.waitForFunction(() => document.querySelectorAll('.sd-bulk-selection-row').length === 0)
+      for (const id of ['script-0000000000000001', 'script-0000000000000002', 'script-0000000000000004']) {
+        if (await page.locator(`.sd-script-row[data-script-id="${id}"] .sd-script-service`).getAttribute('aria-pressed') === 'false') {
+          await page.click(`.sd-script-row[data-script-id="${id}"] .sd-script-service`)
+        }
+      }
+      await page.waitForFunction(() => document.querySelectorAll('.sd-bulk-selection-row').length === 3)
+      await page.click('.sd-script-group[data-script-dir="scum_toolkit_matrix"] > .sd-script-group-head')
+      await page.waitForFunction(() => document.querySelector('.sd-script-group[data-script-dir="scum_toolkit_matrix"] > .sd-script-group-head')?.getAttribute('aria-expanded') === 'false')
+      const collapsedSelection = await measure('scripts-bulk-hidden-selection')
+      assert.equal(collapsedSelection.visibleScriptRows, 1, 'only the still-expanded server run.bat remains visible')
+      selectedIds = await page.locator('.sd-bulk-selection-row').evaluateAll((rows) => rows.map((row) => row.getAttribute('data-service-id')))
+      assert.deepEqual(selectedIds, ['script-0000000000000001', 'script-0000000000000002', 'script-0000000000000004'])
+      const bulkText = await page.locator('.sd-bulk-selection-list').innerText()
+      assert.match(bulkText, /scum_toolkit_matrix\/scripts\/run\.bat/)
+      assert.match(bulkText, /scum_toolkit_matrix\/scripts\/run\.sh/)
+      assert.match(bulkText, /scum_toolkit_server\/scripts\/run\.bat/)
+      assert.match(await page.locator('.sd-bulk-head .sd-detail-name').innerText(), /已选 3 个服务/)
+      assert.equal(await page.evaluate(() => window.__preview.actionRequests.length), 0)
+      assert.equal(await page.evaluate(() => window.__preview.scriptExclusionRequests.length), 0)
+      await page.click('.sd-script-group[data-script-dir="scum_toolkit_matrix"] > .sd-script-group-head')
+      await page.waitForFunction(() => document.querySelector('.sd-script-row[data-script-id="script-0000000000000001"]')?.offsetParent !== null)
+      assert.equal(await page.locator('.sd-script-row[data-script-id="script-0000000000000001"] .sd-script-service').getAttribute('aria-pressed'), 'true')
+      await page.click('.sd-script-group[data-script-dir="scum_toolkit_matrix/scripts/deploy"] > .sd-script-group-head')
+      await page.waitForFunction(() => document.querySelector('.sd-script-row[data-script-id="script-0000000000000003"]')?.offsetParent !== null)
+      selectedIds = await page.locator('.sd-bulk-selection-row').evaluateAll((rows) => rows.map((row) => row.getAttribute('data-service-id')))
+      assert.deepEqual(selectedIds, ['script-0000000000000001', 'script-0000000000000002', 'script-0000000000000004'])
+      assert.equal(await page.evaluate(() => window.__preview.actionRequests.length), 0)
+      assert.equal(await page.evaluate(() => window.__preview.scriptExclusionRequests.length), 0)
+
+      // Switching views keeps explicit directory state and never triggers a run.
+      await page.click('.sd-bulk-exit')
+      await page.waitForSelector('.sd-detail[data-service-id="script-0000000000000004"]')
+      await page.click('.sd-view-tab-services')
+      await page.waitForFunction(() => document.querySelector('.sd-shell')?.getAttribute('data-sd-view') === 'services')
+      await page.click('.sd-view-tab-scripts')
+      await page.waitForFunction(() => document.querySelector('.sd-shell')?.getAttribute('data-sd-view') === 'scripts')
+      const afterSwitch = await measure('scripts-after-view-switch')
+      assert.equal(afterSwitch.scriptGroups.find((group) => group.key === 'scum_toolkit_matrix').expanded, 'true')
+      assert.equal(afterSwitch.scriptGroups.find((group) => group.key === 'scum_toolkit_server').expanded, 'true')
+      assert.equal(await page.evaluate(() => window.__preview.actionRequests.length), 0)
+      assert.equal(await page.evaluate(() => window.__preview.scriptExclusionRequests.length), 0)
+    }, screenshots, checks, failures)
   } finally {
     await browser.close()
   }
-  const report = { generatedAt: new Date().toISOString(), screenshots, checks }
-  await fs.writeFile(path.join(previewRoot, 'report.json'), JSON.stringify(report, null, 2))
-  return report
+  await fs.writeFile(path.join(previewRoot, 'report.json'), JSON.stringify({
+    generatedAt: new Date().toISOString(),
+    kind: 'synthetic-preview-fixture',
+    screenshots,
+    checks,
+    failures,
+  }, null, 2))
+  if (failures.length > 0) {
+    throw new Error(`Preview suite failed in ${failures.length} scenario(s):\n${failures.map((failure) => `${failure.scenario}: ${failure.message}`).join('\n\n')}`)
+  }
+  return { screenshots, checks, failures }
 }

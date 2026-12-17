@@ -148,6 +148,90 @@ test('client helpers preserve grouping, status tones, width bounds, and localiza
   }
 })
 
+test('sidebar language groups merge Java tooling, pair JavaScript/TypeScript, and split .NET only from authoritative language evidence', async () => {
+  const { plugin } = await loadClient()
+  const helpers = plugin.__test
+  const services = [
+    { id: 'boot-maven', group: 'spring-boot-maven', technology: 'Spring Boot', description: 'Spring Boot · Maven' },
+    { id: 'boot-gradle', group: 'spring-boot-gradle', technology: 'Spring Boot', description: 'Spring Boot · Gradle' },
+    { id: 'java-maven', group: 'java-maven', technology: 'Java', description: 'Java · Maven exec' },
+    { id: 'java-gradle', group: 'java-gradle', technology: 'Java', description: 'Java · Gradle application' },
+    { id: 'plain-java', group: 'java', technology: 'Java', description: 'Java · compile and run' },
+    { id: 'node', group: 'node', groupLabel: 'Node.js', technology: 'Node.js', description: 'Node.js · scripts.dev' },
+    { id: 'python', group: 'python', technology: 'FastAPI' },
+    { id: 'go', group: 'go', technology: 'Go' },
+    { id: 'rust', group: 'rust', technology: 'Rust' },
+    { id: 'php', group: 'php', technology: 'Laravel' },
+    { id: 'ruby', group: 'ruby', technology: 'Rails' },
+    {
+      id: 'csharp',
+      group: 'dotnet',
+      groupLabel: '.NET',
+      technology: '.NET',
+      description: 'C# · ASP.NET Core',
+      name: 'fsharp-visual-basic',
+      relativePath: 'tools/Visual Basic FSharp/fsharp',
+    },
+    { id: 'fsharp', group: 'dotnet', technology: '.NET', description: 'F# · .NET executable' },
+    { id: 'vbnet', group: 'dotnet', technology: '.NET', description: 'VB.NET · ASP.NET Core' },
+    { id: 'dotnet-legacy', group: 'dotnet', groupLabel: '.NET', technology: '.NET' },
+    { id: 'elixir', group: 'elixir', groupLabel: 'Elixir', technology: 'Mix' },
+    { id: 'mystery', group: '' },
+  ]
+  const groups = helpers.groupServices(services)
+  assert.deepEqual(JSON.parse(JSON.stringify(groups.map((group) => [
+    group.key, group.icons, group.services.map((service) => service.id),
+  ]))), [
+    ['java', ['java'], ['boot-maven', 'boot-gradle', 'java-maven', 'java-gradle', 'plain-java']],
+    ['node', ['javascript', 'typescript'], ['node']],
+    ['python', ['python'], ['python']],
+    ['go', ['go'], ['go']],
+    ['rust', ['rust'], ['rust']],
+    ['php', ['php'], ['php']],
+    ['ruby', ['ruby'], ['ruby']],
+    ['csharp', ['csharp'], ['csharp']],
+    ['fsharp', ['fsharp'], ['fsharp']],
+    ['vbnet', ['vbnet'], ['vbnet']],
+    ['dotnet', ['dotnet'], ['dotnet-legacy']],
+    ['group:elixir', [], ['elixir']],
+    ['group:', [], ['mystery']],
+  ])
+  assert.equal(helpers.dotnetLanguage(services[11]), 'csharp', 'names and paths that mention F# or Visual Basic must not override the C# description prefix')
+  assert.equal(helpers.dotnetLanguage({ projectLanguage: 'F#', description: 'C# · ASP.NET Core' }), 'fsharp')
+  assert.equal(helpers.dotnetLanguage({ description: '  VB.NET · .NET executable' }), 'vbnet')
+  assert.equal(helpers.dotnetLanguage({ description: 'Helper for F# · internal tooling' }), 'dotnet')
+  assert.equal(helpers.dotnetLanguage({ technology: 'F#', name: 'fsharp', relativePath: 'Visual Basic' }), 'dotnet')
+  assert.equal(helpers.dotnetLanguage({}), 'dotnet')
+
+  const zh = (key) => helpers.dictionaries.zh[key] ?? key
+  const en = (key) => helpers.dictionaries.en[key] ?? key
+  assert.equal(helpers.languageGroupLabel(zh, groups[1]), 'JavaScript / TypeScript')
+  assert.equal(helpers.languageGroupLabel(en, groups[10]), '.NET')
+  assert.equal(helpers.languageGroupLabel(zh, groups[12]), '其他')
+  assert.equal(helpers.languageGroupLabel(en, groups[12]), 'Other')
+  for (const language of ['zh', 'en']) {
+    for (const key of [
+      'language.java', 'language.node', 'language.python', 'language.go', 'language.rust',
+      'language.php', 'language.ruby', 'language.csharp', 'language.fsharp', 'language.vbnet',
+      'language.dotnet', 'language.other', 'groupCount', 'groupServices',
+    ]) {
+      assert.equal(typeof helpers.dictionaries[language][key], 'string', `${language} ${key}`)
+    }
+  }
+
+  assert.equal(helpers.serviceSecondary(services[0]), 'Spring Boot · Maven')
+  assert.equal(helpers.serviceSecondary(services[1]), 'Spring Boot · Gradle')
+  assert.equal(helpers.serviceSecondary(services[2]), 'Maven')
+  assert.equal(helpers.serviceSecondary(services[3]), 'Gradle')
+  assert.equal(helpers.serviceSecondary(services[4]), 'javac')
+  assert.equal(helpers.serviceSecondary(services[5]), 'Node.js')
+  assert.equal(helpers.serviceSecondary(services[6]), 'FastAPI')
+  assert.equal(helpers.serviceSecondary(services[7]), '')
+  assert.equal(helpers.serviceSecondary(services[9]), 'Laravel')
+  assert.equal(helpers.serviceSecondary(services[10]), 'Rails')
+  assert.equal(helpers.serviceSecondary(services[11]), 'ASP.NET Core')
+})
+
 test('ANSI log parsing is stateful per stream, strips unsafe controls, and keeps the visible text', async () => {
   const { plugin } = await loadClient()
   const helpers = plugin.__test
@@ -197,4 +281,51 @@ test('plain Spring Boot and Maven lines get timestamp, thread, level, logger, an
   const maven = helpers.plainLogParts('[INFO] BUILD SUCCESS')
   assert.equal(maven[0].text, '[INFO]')
   assert.ok(maven[0].className.includes('sd-log-level-info'))
+})
+
+test('script directory tree counts real relative folders, puts root scripts in the workspace-root group, and traverses only expanded dirs', async () => {
+  const { plugin } = await loadClient()
+  const helpers = plugin.__test
+  const scripts = [
+    { id: 'matrix-run-bat', fileName: 'run.bat', relativePath: 'projA/scripts/run.bat', script: { directory: 'projA/scripts' } },
+    { id: 'matrix-run-sh', fileName: 'run.sh', relativePath: 'projA/scripts/run.sh', script: { directory: 'projA/scripts' } },
+    { id: 'matrix-deploy', fileName: 'deploy.sh', relativePath: 'projA/scripts/deploy/deploy.sh', script: { directory: 'projA/scripts/deploy' } },
+    { id: 'server-run-bat', fileName: 'run.bat', relativePath: 'projB/scripts/run.bat', script: { directory: 'projB/scripts' } },
+    { id: 'root-run-sh', fileName: 'run.sh', relativePath: 'run.sh', script: { directory: '.' } },
+  ]
+  const plain = (value) => JSON.parse(JSON.stringify(value))
+  const tree = plain(helpers.buildScriptDirectoryTree(scripts))
+  assert.deepEqual(tree.children.map((node) => [node.kind, node.key, node.count, node.isWorkspaceRoot || false]), [
+    ['dir', 'projA', 3, false],
+    ['dir', 'projB', 1, false],
+    ['dir', '.', 1, true],
+  ])
+  const projA = tree.children[0]
+  const scriptsDir = projA.children[0]
+  assert.equal(scriptsDir.name, 'scripts')
+  assert.deepEqual(scriptsDir.children.map((node) => node.kind === 'dir' ? [node.kind, node.name, node.count] : [node.kind, node.name]), [
+    ['dir', 'deploy', 1],
+    ['script', 'run.bat'],
+    ['script', 'run.sh'],
+  ])
+  assert.equal(scriptsDir.children[0].children[0].name, 'deploy.sh')
+  assert.equal(scriptsDir.children[0].children[0].relativePath, 'projA/scripts/deploy/deploy.sh')
+  assert.equal(tree.children[2].name, null)
+  assert.equal(tree.children[2].children[0].relativePath, 'run.sh')
+  assert.deepEqual(plain(helpers.scriptDirectoryAncestorKeys('projA/scripts/deploy')), ['projA', 'projA/scripts', 'projA/scripts/deploy'])
+  assert.deepEqual(plain(helpers.scriptDirectoryAncestorKeys('.')), ['.'])
+
+  assert.deepEqual(plain(helpers.visibleScriptIdsFromTree(tree, () => false)), [])
+  const openAll = new Set(['projA', 'projA/scripts', 'projA/scripts/deploy', 'projB', 'projB/scripts', '.'])
+  assert.deepEqual(plain(helpers.visibleScriptIdsFromTree(tree, (node) => openAll.has(node.key))), [
+    'matrix-deploy', 'matrix-run-bat', 'matrix-run-sh', 'server-run-bat', 'root-run-sh',
+  ])
+  const openWithoutDeploy = new Set([...openAll].filter((key) => key !== 'projA/scripts/deploy'))
+  assert.deepEqual(plain(helpers.visibleScriptIdsFromTree(tree, (node) => openWithoutDeploy.has(node.key))), [
+    'matrix-run-bat', 'matrix-run-sh', 'server-run-bat', 'root-run-sh',
+  ])
+  const openWithoutProject = new Set(['projB', 'projB/scripts', '.'])
+  assert.deepEqual(plain(helpers.visibleScriptIdsFromTree(tree, (node) => openWithoutProject.has(node.key))), [
+    'server-run-bat', 'root-run-sh',
+  ])
 })
