@@ -4,10 +4,9 @@ DeepSeek Harness（DSH）的本地服务工作台。它在当前会话的**原�
 
 - npm 包名：`dsh-plugin-service-deck`
 - 插件显示名：**服务** / **Services**
-- GitHub 仓库名：`dsh-plugin-service-deck`
+- GitHub 仓库：[codezwx/dsh-plugin-service-deck](https://github.com/codezwx/dsh-plugin-service-deck)
 - 运行版本验证：DSH `0.3.0-rc.3`、Node `20.19.5`
-- 当前版本：`0.1.3`（工作区包含尚未发布的开发改动；本轮未改版本）
-- 本轮没有提交、推送、发布 npm、修改 dist-tag，也没有安装到用户 DSH profile；本地 `npm pack` 生成的同版本包只用于本地验证，不等同于 npm latest。
+- 当前版本：`0.1.4`
 
 ## 功能
 
@@ -69,9 +68,9 @@ DeepSeek Harness（DSH）的本地服务工作台。它在当前会话的**原�
 - JVM 选项使用安全允许列表：内存/栈类 `-Xms/-Xmx/-Xmn/-Xss`、安全的 `-XX`、`-Xlog`、模块 `--add-opens/--add-exports/--add-modules` 等，以及 `-Dname=value` 系统属性。`-javaagent`/`-agentlib`/`-agentpath`、classpath/module-path/patch-module、`-XX:OnError`/`OnOutOfMemoryError`、heap dump 路径、远程 JMX 等会被拒绝。环境变量键只允许 `[A-Za-z_][A-Za-z0-9_]*`，大小写不敏感去重，且不能覆盖 `PATH`、`JAVA_HOME`、`MAVEN_OPTS`、`GRADLE_*`、`DSH_*`、`LD_*`/`DYLD_*`、Node 包管理器变量等执行器变量；也有数量与总大小上限。
 - 界面保持 0.1.2 的控制台高度：复制/编辑按钮放在已有“启动命令”一行的右侧，不新增常驻配置栏；默认配置不再重复显示“扫描默认配置”，下次启动提示只在编辑弹窗出现。左树行的两个快捷按钮不占类名宽度，只在悬停或键盘聚焦该行时显示。弹窗首屏以名称等可编辑项开头，主体独立滚动，底部“取消/保存配置”始终位于浮动输入框上方；640px 窄屏也已验证。
 
-### 当前开发版（未发布）：紧凑工具窗、统一 Maven 设置/根项目与本地打包
+### 0.1.4：紧凑工具窗、统一 Maven 设置/根项目与本地打包
 
-本节描述当前开发版实际行为；与上方 0.1.2/0.1.3 历史版本中“右侧控制台固定占满剩余高度”“复制/编辑在启动命令行/左树行”等旧布局描述有差异时，以本节和当前 `client.js` 为准。
+本节描述 0.1.4 的实际行为；与上方 0.1.2/0.1.3 历史版本中“右侧控制台固定占满剩余高度”“复制/编辑在启动命令行/左树行”等旧布局描述有差异时，以本节和当前 `client.js` 为准。0.1.4 还包含批量启动/重启单次扫描（单批最多 700 个目标）与长日志按视口增量渲染的优化。
 
 - 扫描遍历在进入目录前跳过名称**精确等于** `tmp` 或 `temp` 的目录（不区分大小写、任意嵌套层级），因为这类目录常存放完整可运行的临时副本。`tmp-app`、`template` 等近似名称不受影响；工作区根目录本身恰好名为 `tmp` / `temp` 时照常扫描。该判断复用现有 `skippedDirectories` 计数，不新增扫描上限，也不改变 Service ID、组协议或已存 Java 配置。
 - 侧栏一级分组为语言：Java 合并 Spring Boot（Maven/Gradle）、Maven/Gradle 与普通 Java；Node 服务统一归入 JavaScript / TypeScript（JS/TS 双 logo）；`.NET` 服务按扫描器生成的 `description` 起首语言（`C# ·` / `F# ·` / `VB.NET ·`，或显式 `projectLanguage`）分组，证据缺失回退 `.NET`，不从服务名或路径猜测；未知组按原 `groupLabel` 回退并使用通用图标。`.NET` 项目扩展名判定大小写不敏感。
@@ -98,7 +97,7 @@ DeepSeek Harness（DSH）的本地服务工作台。它在当前会话的**原�
 
 ## 安装与启用
 
-本仓库不自动安装到任何 DSH 配置，也不发布或推送。
+本仓库不自动安装到任何 DSH 配置，也不会自动发布或推送。
 
 1. 在 DSH 中打开 **Plugins（插件）**，选择添加本地插件。
 2. 指向本目录的绝对路径。`package.json` 已声明：
@@ -113,10 +112,10 @@ DeepSeek Harness（DSH）的本地服务工作台。它在当前会话的**原�
 
 ```sh
 npm pack --pack-destination <新的临时目录>
-dsh plugin add ./dsh-plugin-service-deck-0.1.3.tgz
+dsh plugin add ./dsh-plugin-service-deck-0.1.4.tgz
 ```
 
-后一条命令来自 DSH 内置插件文档。本轮验证**没有执行安装、发布或升级**，没有改动用户 DSH profile 或插件配置；`0.1.3` 来自未改动的 `package.json`，本地包内容可能比 npm latest 新，但不代表已发布版本。安装后需要在 DSH 插件界面确认/启用，并在新会话中查看效果。
+后一条命令来自 DSH 内置插件文档。安装后需要在 DSH 插件界面确认/启用，并在新会话中查看效果；当前包版本为 `0.1.4`。
 
 不要把本目录直接复制到 `$DSH_HOME` 或手工修改 DSH profile；本地目录应通过 DSH 的插件安装入口接入。
 
@@ -268,11 +267,11 @@ node --test test/ui-browser.test.js
 npm pack --dry-run --json
 ```
 
-Windows PowerShell + Node 20 下，若 `npm test` 的 `test/*.test.js` 未被 shell 展开，可保持脚本不变，改为把枚举后的绝对测试路径数组传给 `node --test`；依赖符号链接或父 wrapper 的扫描基线用例在 Windows 可能因平台权限/行为失败，本轮相关契约使用上面的定向命令验收。`test/service-deck.test.js` 的公开 catalog 字段断言已加入 `package`，并继续禁止 `launch`/`cwd`/`sources`/原始 `args`。
+Windows PowerShell + Node 20 下，若 `npm test` 的 `test/*.test.js` 未被 shell 展开，可保持脚本不变，改为把枚举后的绝对测试路径数组传给 `node --test`；依赖符号链接或父 wrapper 的扫描基线用例在 Windows 可能因平台权限/行为失败，相关契约使用上面的定向命令验收。`test/service-deck.test.js` 的公开 catalog 字段断言已加入 `package`，并继续禁止 `launch`/`cwd`/`sources`/原始 `args`。
 
 验证范围：
 
-- **扫描器**：Maven 多模块 + 父 wrapper + 多个真实启动类（注解、`SpringApplication.run`、`SpringApplicationBuilder`）；同文件工具 `main`、注释/字符串伪证据、只有 Boot 模块上下文但没有启动证据的 `main` 均排除；`com.example.demo` 包与 `DemoApplication` 不被名称误杀；Gradle 多项目与多主类参数；Node 默认入口选择、workspace 聚合转发过滤、非 private 导出组件库与 `vite build --watch` 过滤、带 `index.html` 的 Storybook 应用保留；Python/Go/Rust/.NET/PHP/Ruby 的非应用路径过滤；显式 `IsTestProject` 与更新辅助项目过滤；依赖/构建/链接/外链 wrapper/外链 venv 跳过；扫描不执行脚本；缺工具标记；当前开发版新增 `tmp`/`temp` 任意嵌套副本过滤与 `.NET` 扩展名大小写不敏感回归。
+- **扫描器**：Maven 多模块 + 父 wrapper + 多个真实启动类（注解、`SpringApplication.run`、`SpringApplicationBuilder`）；同文件工具 `main`、注释/字符串伪证据、只有 Boot 模块上下文但没有启动证据的 `main` 均排除；`com.example.demo` 包与 `DemoApplication` 不被名称误杀；Gradle 多项目与多主类参数；Node 默认入口选择、workspace 聚合转发过滤、非 private 导出组件库与 `vite build --watch` 过滤、带 `index.html` 的 Storybook 应用保留；Python/Go/Rust/.NET/PHP/Ruby 的非应用路径过滤；显式 `IsTestProject` 与更新辅助项目过滤；依赖/构建/链接/外链 wrapper/外链 venv 跳过；扫描不执行脚本；缺工具标记；0.1.4 起新增 `tmp`/`temp` 任意嵌套副本过滤与 `.NET` 扩展名大小写不敏感回归。
 - **Java 运行配置**：参数文本的单/双引号与空格/中文往返、Maven 同时含单双引号拒绝；profiles/JVM/环境变量允许与拒绝（javaagent、classpath、OnError、远程 JMX、保留环境变量、大小写重名）；五种 Java 启动类型的 profiles/JVM 能力矩阵；Spring Boot Maven property、`exec.args`、Gradle base64 init-script property 与普通 Java launch 的输出拼装；私有存储 0700/0600、原子写入、跨实例重载、workspace 隔离与损坏文件拒绝。
 - **真实进程**：两个 Node 服务并行、stdout/stderr 不串、独立停止、重启新 PID 与新日志 epoch；相同服务在两个 scope 隔离；父进程退出后忽略 TERM 且断开 stdio 的子进程被确认清理；忽略 TERM 的 leader 被升级 SIGKILL；无法确认停止时拒绝重启；临时 Java 类目录清理。新增真实 Node 子进程颜色测试：默认管道输出保留 ANSI SGR、`NO_COLOR` / `FORCE_COLOR=0` 的父偏好被尊重、颜色环境不会覆盖显式值。
 - **Host / API**：同一工作区不同会话共享运行状态并能互相停止；不同工作区隔离；前端传路径/命令/工作区 ID/额外字段被拒绝；运行中服务被移除后保留已移除记录且只能停止/日志；无已知服务 ID 不执行。
@@ -287,7 +286,7 @@ Windows PowerShell + Node 20 下，若 `npm test` 的 `test/*.test.js` 未被 sh
 - **启动前脚本格式兼容回归**：`test/scripts.test.js` 新增纯格式单元：纯 CRLF 无 BOM 直通、LF/混合/孤立 CR 转 CRLF、UTF-8 BOM 仅在临时副本去除、GBK 字节保留、Windows Git Bash `.sh` 的 CRLF→LF、UTF-16 BOM 与二进制 NUL 在行尾判断前拒绝、`%0`/`%~f0`/`%~nx0` 等原名依赖拒绝而 `%~dp0`/`%~pd0`/注释/普通变量不误报、`wx` 同目录副本不覆盖且不可写目录错误分别给出批处理 CRLF / Shell LF 指导。真实 Windows 进程回归把真实 `scum_toolkit_admin_ui_vben/run.bat` 的 515 字节 LF 原件原样复制到临时工程，配 no-op `pnpm.cmd` 只记录调用并写 stderr，验证 `install` 与 `-F @vben/web-ele run dev` 两条调用都到达、退出码 0、无 cmd 不识别错误输出、临时副本退出后删除、原件字节未动；同时覆盖已有 CRLF 不创建副本且保留 `%~nx0`、UTF-8 BOM+CRLF、混合换行、GBK+LF 中文输出、含空格 `& %TEMP% !Path! ^ ( )` 目录的 `%~dp0` 资源与 cwd。生命周期覆盖名称/格式拒绝（不改原脚本、未生成运行标记、无副本）、`spawnImpl` 抛错后的副本回收、失败退出回收、长驻脚本运行期间扫描仍只看到原脚本（保留副本被排除）、`restart` 时旧副本删除并创建新副本、`stop` 与 `dispose` 删除副本；Windows Git Bash CRLF `.sh` 验证 `dirname "$0"`、同目录资源与 cwd，并验证其 UTF-16 错误提示为 LF。没有运行真实 SCUM 脚本或服务，也没有执行真实 pnpm。
 - **真实浏览器预览（当前）**：合成 SCUM 风格 15 服务/三语言组、19 模块 Maven 根、6 个独立脚本（`scum_toolkit_matrix/scripts` 下 `run.bat`/`run.sh`、嵌套 `deploy/deploy.sh`、`scum_toolkit_server/scripts/run.bat` 同名脚本、`tools/broken.sh` 缺 Bash、根级 `run.sh`）fixture 在 Chrome/Playwright 下验证：默认只选 Java 组、左树展开 4 条独立单行（唯一名称不截断，无路径列）与右组列表；同名 `web-ele` 才显示短上下文、tooltip 与右列表保留完整路径；点击/Enter/Space 展开收起语言组，用户折叠优先；空闲无空白日志、暗色/浅色运行详情与独立日志标签隔离、Node 打包请求与成功日志、配置编辑弹窗、窄屏服务/Maven 无横向溢出。独立脚本页验证顶栏第三标签计数（服务 15、Maven 1、脚本 6）、初次进入目录默认折叠且不自动选择、组行准确计数 `3/2/1` 与运行态小标、嵌套项目→scripts→deploy 布局、工作区根组单列根脚本、同名脚本由目录区分、Enter/Space 展开和选择、选中/运行脚本祖先自动展开及用户显式折叠优先（折叠选中项仍留右侧详情/批量完整路径，运行态标记仍在组行）、Shift 仅按展开可见 DFS 顺序且不跨越折叠的 deploy/tools/root、折叠目录/切换视图零生命周期请求；同时保留脚本行尾排除/恢复、详情解释器/默认 cwd 标签间距、只读命令显示实际文件名而非 env 占位符、中文运行日志与仅运行日志标签、运行中排除仍可停止/读日志、恢复后可启动、Shell 脚本运行/日志/停止、文件夹排除与恢复请求。深色 1440 与 430×760 窄窗（窄窗隐藏行尾快捷按钮、目录树按层级缩进、组名完整值保留 tooltip，详情可查看完整路径和排除控制）无页面/树/详情横向溢出。Maven 视图验证标题 `N 个模块`、设置三字段与保存/失败错误、根默认跳测 install 的进行中与成功日志（`Tests are skipped`/`BUILD SUCCESS`/退出码）、跳测开关持久化请求和命令实时更新。日志跟随几何场景：同宽 1440 高 620/900/1320 时服务运行日志约 149/429/849px，Maven install 日志约 133/295/539px，均随容器同向增长且锚定工作区底部；2000×900 超宽与 430×760 窄屏无外溢；真实滚轮将 Maven 模块滚到末尾（含 19 条模块）、短窗展开命令可滚、长行关闭换行后仅在日志内部横向滚动、收起/重开保持 flex 布局。日志虚拟化场景验证 2000 条保留日志、暂停/缩放/前缀淘汰后的阅读位置、跨行 ANSI、折叠重开与跟随恢复。当前共 30 张截图、60 个几何/溢出检查点、0 失败，均为合成 fixture，不冒称真实 SCUM 截图。报告同时断言根标记、宿主 scroll 容器 `scrollHeight === clientHeight`、composer 高度预留与日志底部不被遮挡。
 - **UI 挂载契约**：浏览器模块 id、单次 `conversation.view` 注册、`service-deck` id、order `20`、中英文 label、未注册 `views.actions` 或 header 注入点；词典与纯函数边界。
-- **npm 打包检查**：`npm pack --dry-run --json` 检查运行文件、locale、icon、README、THIRD_PARTY_NOTICES、LICENSE 打包，测试和 `.test-tmp` 不打包；最终本地 tarball 只生成到新的系统临时目录，版本保持 `0.1.3`。
+- **npm 打包检查**：`npm pack --dry-run --json` 检查运行文件、locale、icon、README、THIRD_PARTY_NOTICES、LICENSE 打包，测试和 `.test-tmp` 不打包；最终本地 tarball 只生成到新的系统临时目录，版本保持 `0.1.4`。
 
 ### 未验证项
 

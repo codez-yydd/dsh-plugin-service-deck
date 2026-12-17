@@ -1,6 +1,6 @@
 {
   "name": "dsh-plugin-service-deck",
-  "version": "0.1.3",
+  "version": "0.1.4",
   "private": false,
   "description": "Services workbench for DeepSeek Harness: static project discovery and isolated local service processes for the current session workspace.",
   "type": "module",
@@ -30,11 +30,11 @@
   },
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/codez-yydd/dsh-plugin-service-deck.git"
+    "url": "git+https://github.com/codezwx/dsh-plugin-service-deck.git"
   },
-  "homepage": "https://github.com/codez-yydd/dsh-plugin-service-deck#readme",
+  "homepage": "https://github.com/codezwx/dsh-plugin-service-deck#readme",
   "bugs": {
-    "url": "https://github.com/codez-yydd/dsh-plugin-service-deck/issues"
+    "url": "https://github.com/codezwx/dsh-plugin-service-deck/issues"
   },
   "license": "MIT",
   "engines": {
